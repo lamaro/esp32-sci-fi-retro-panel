@@ -61,10 +61,15 @@ Open `wifi_secrets.py` and fill in `WIFI_SSID`, `WIFI_PASSWORD` and `API_TOKEN` 
 
 ## 5. Upload the firmware
 
+`display_ui.py` and `pet_ui.py` are too big for the board to compile itself, so compile them on your computer first with `mpy-cross` (`python -m pip install mpy-cross==1.29.0.post2`, the same version as the MicroPython on the board):
+
 ```sh
+mpy-cross -march=xtensawin display_ui.py
+mpy-cross -march=xtensawin pet_ui.py
 mpremote connect "$PORT" fs cp wifi_secrets.py :wifi_secrets.py &&
 mpremote connect "$PORT" fs cp font5x7.py :font5x7.py &&
-mpremote connect "$PORT" fs cp display_ui.py :display_ui.py &&
+mpremote connect "$PORT" fs cp display_ui.mpy :display_ui.mpy &&
+mpremote connect "$PORT" fs cp pet_ui.mpy :pet_ui.mpy &&
 mpremote connect "$PORT" fs cp weather.py :weather.py &&
 mpremote connect "$PORT" fs cp main.py :main.py &&
 mpremote connect "$PORT" reset
@@ -72,7 +77,7 @@ mpremote connect "$PORT" reset
 
 The board connects to Wi-Fi and shows its IP on the screen. To see the boot log, run `mpremote connect "$PORT" repl` and press **EN** (exit with **Ctrl+]**).
 
-To update the firmware later, copy only `font5x7.py`, `display_ui.py`, `weather.py` and `main.py`, then reset.
+To update the firmware later, compile again and copy everything except `wifi_secrets.py`, then reset. If the board still has an old `display_ui.py`, remove it: MicroPython loads the `.py` before the `.mpy`.
 
 ## 6. Run the panel
 
@@ -92,6 +97,17 @@ ESP32_API_TOKEN=<the same token as in wifi_secrets.py>
 
 With several boards, list them as `Name=IP` separated by commas, for example `ESP32_DEVICES=Console=192.168.1.50,Holo=192.168.1.51`. They all use the same token, so load the same `wifi_secrets.py` on each one. The panel shows a button per board and remembers the last one you picked. A single `ESP32_BASE_URL=http://<ip>` from older versions still works.
 
+### The pet and Groq (optional)
+
+The **Mascota** scene shows a pixel-art alien, human or face with eight expressions and a speech bubble. You can set the line and the face by hand. To let it talk on its own, add a [Groq](https://console.groq.com/keys) API key to `.env.local`:
+
+```sh
+GROQ_API_KEY=<your Groq key>
+# GROQ_MODEL=openai/gpt-oss-20b   (the default)
+```
+
+The scene then becomes a chat: write to the pet and it answers on the board's screen, or tap **Que hable sola** for something spontaneous. Groq picks a short line and a matching face from the time, the board's weather and the last messages. The conversation lives in the panel's memory and is lost when you restart it. The key stays on the server: the browser never sees it.
+
 Then start it:
 
 ```sh
@@ -107,6 +123,7 @@ Open http://localhost:3000. Wait for **Conectado** (the interface is in Spanish)
 | Panel shows **Desconectado** | The board's IP may have changed (it comes from DHCP). Read it on the screen, update its IP in `ESP32_DEVICES` and restart `npm run dev`. Reserving the IP in your router avoids this. |
 | Port busy | Close the REPL or any other serial monitor. |
 | White screen but the API answers | Check VCC/GND and the SPI wires by GPIO label, then run `mpremote connect "$PORT" run demo_pantalla.py`. |
+| Board stops answering after a while | Update `main.py`: it turns off the ESP32's Wi-Fi power saving, which made requests time out. |
 | Guest network | Some guest networks isolate devices. Use a network where the computer can reach the board. |
 
 ## Security

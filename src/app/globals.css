@@ -114,6 +114,21 @@ input {
 input:hover { border-color: rgb(255 255 255 / 20%); }
 input:focus-visible { outline-offset: 0; border-color: transparent; }
 input::placeholder { color: var(--text-muted); }
+.label { font-size: 14px; font-weight: 500; }
+select {
+  width: 100%; height: 44px; padding: 0 40px 0 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--ink-raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23a6b2ac' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 14px center;
+  appearance: none; font: inherit; color: inherit; cursor: pointer; transition: border-color .2s;
+}
+select:hover { border-color: rgb(255 255 255 / 20%); }
+/* Personaje: control segmentado, como las pestañas de placas. */
+.seg { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--ink-raised); }
+.seg button {
+  flex: 1; height: 36px; border: 0; border-radius: 7px; background: none; color: var(--text-dim);
+  font-size: 14px; cursor: pointer; transition: background-color .2s var(--ease), color .2s;
+}
+.seg button:hover { color: var(--text); }
+.seg button[aria-checked="true"] { background: var(--surface-3); color: var(--text); }
 input[aria-invalid="true"] { border-color: var(--danger); }
 .help { display: flex; justify-content: space-between; gap: 12px; margin: 0; color: var(--text-dim); font-size: 13px; line-height: 1.45; }
 .help.error { color: #fb7185; }
@@ -121,6 +136,37 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .feedback { color: var(--text-dim); font-size: 14px; }
 .feedback.error { color: #fb7185; }
+
+/* Mascota: el personaje, la charla y la edición a mano. */
+.seg-name { color: var(--text-muted); font-size: 12px; }
+.seg button[aria-checked="true"] .seg-name { color: var(--text-dim); }
+.chat { display: grid; gap: 10px; }
+.chat-log {
+  display: flex; flex-direction: column; gap: 10px; height: 260px; margin: 0; padding: 14px; list-style: none; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--ink); scroll-behavior: smooth;
+}
+.chat-empty { margin: auto; max-width: 34ch; color: var(--text-dim); font-size: 14px; text-align: center; }
+.msg { display: grid; gap: 4px; max-width: 85%; }
+.msg p { margin: 0; padding: 9px 13px; border-radius: 14px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.msg.pet { align-self: flex-start; }
+.msg.pet p { background: var(--surface-2); border-bottom-left-radius: 4px; }
+.msg.you { align-self: flex-end; justify-items: end; }
+.msg.you p { background: var(--accent-soft); color: #d1fae5; border-bottom-right-radius: 4px; }
+.msg-meta { padding: 0 4px; color: var(--text-muted); font-size: 12px; }
+.msg.typing p { display: flex; gap: 4px; padding: 13px 14px; }
+.msg.typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-dim); animation: typing 1s infinite ease-in-out; }
+.msg.typing span:nth-child(2) { animation-delay: .15s; }
+.msg.typing span:nth-child(3) { animation-delay: .3s; }
+@keyframes typing { 0%, 60%, 100% { opacity: .3; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+.chat-form { display: flex; gap: 8px; }
+.chat-form input { flex: 1; min-width: 0; }
+.chat-form .primary { height: 44px; }
+.chat-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.chat-foot .help { flex: 1; min-width: 18ch; }
+.manual { border-top: 1px solid var(--line); padding-top: 14px; }
+.manual summary { color: var(--text-dim); font-size: 14px; font-weight: 500; cursor: pointer; list-style-position: inside; }
+.manual summary:hover { color: var(--text); }
+.manual[open] summary { margin-bottom: 14px; }
 
 /* Escenas */
 .eyebrow { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; line-height: 1; }
@@ -154,7 +200,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 @keyframes orb { to { transform: translate(60px, -54px); } }
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .screen[data-animate] .preview-orb, .screen[data-animate] .preview-fatal { animation: none; }
+  .screen[data-animate] .preview-orb, .screen[data-animate] .preview-fatal, .msg.typing span { animation: none; }
   * { transition: none !important; }
 }
 

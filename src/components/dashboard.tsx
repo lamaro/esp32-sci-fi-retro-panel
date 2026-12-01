@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { displayLines } from "./display-text";
+import {
+  cleanSay, FACE_LABELS, PET_FACES, PET_NAMES, PET_SAY_MAX, PET_SKINS, SKIN_LABELS,
+  type ChatEntry, type PetFace, type PetState,
+} from "./pet-data";
 import { ScreenPreview, type PreviewMode, type SceneId, type WeatherData } from "./screen-preview";
 
 type Board = { id: string; name: string };
@@ -18,6 +22,9 @@ type DeviceState = {
   textSupported?: boolean;
   weatherCity?: string;
   weather?: WeatherData;
+  pet?: PetState;
+  aiSupported?: boolean;
+  chat?: ChatEntry[];
   devices?: Board[];
   device?: string;
   message?: string;
@@ -30,6 +37,7 @@ const SCENES: { id: Choice; label: string; about: string; hue: string }[] = [
   { id: "weather", label: "Clima", about: "Clima actual de una ciudad", hue: "#0aa0a8" },
   { id: "forecast", label: "Pronóstico", about: "Los próximos 3 días", hue: "#3d9fff" },
   { id: "text", label: "Texto", about: "Tu mensaje, en dos líneas", hue: "#f4f7f5" },
+  { id: "pet", label: "Mascota", about: "Un personaje que habla con IA", hue: "#6edc5a" },
   { id: "status", label: "Estado e IP", about: "Wi-Fi y dirección de la placa", hue: "#2eae62" },
   { id: "console", label: "Consola", about: "Arranque de MicroPython", hue: "#3dfc35" },
   { id: "hacker", label: "Terminal hacker", about: "Una intrusión de película", hue: "#22c55e" },
@@ -50,6 +58,9 @@ function formatUptime(seconds?: number) {
   if (days) return `${days} d ${hours} h`;
   return hours ? `${hours} h ${minutes} min` : `${minutes} min`;
 }
+
+const CHAT_MAX = 120;
+const hhmm = (iso: string) => new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
 
 const clock = () => new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date());
 const titleCase = (value: string) => value.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (c) => c.toUpperCase());
@@ -78,6 +89,13 @@ export default function Dashboard() {
   const [restartBusy, setRestartBusy] = useState(false);
   const [draft, setDraft] = useState("");
   const [cityDraft, setCityDraft] = useState("");
+  // null: el escenario sigue a la mascota que tiene la placa; si no, lo que se está editando.
+  const [petDraft, setPetDraft] = useState<PetState | null>(null);
+  const [talking, setTalking] = useState(false);
+  const [chatDraft, setChatDraft] = useState("");
+  const [pending, setPending] = useState<string | null>(null);   // lo que escribiste, mientras contesta
+  const [chatError, setChatError] = useState<string | null>(null);
+  const logRef = useRef<HTMLOListElement>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const stageRef = useRef<HTMLElement>(null);
 
@@ -147,6 +165,9 @@ export default function Dashboard() {
     setChoice(null);
     setLastCheck("—");
     setFeedback(null);
+    setPetDraft(null);
+    setChatDraft("");
+    setChatError(null);
   }
 
   function pickScene(id: Choice) {
@@ -165,7 +186,9 @@ export default function Dashboard() {
   const onScreenNow = online && device.display === selected;
   const city = device.weatherCity ? titleCase(device.weatherCity) : undefined;
   const hasCity = selected === "weather" || selected === "forecast";
-  const changed = (hasCity && cityDraft.trim() !== "") || selected === "text";
+  const pet: PetState = petDraft ?? device.pet ?? { skin: "alien", face: "neutral", say: "" };
+  const editPet = (change: Partial<PetState>) => { setPetDraft({ ...pet, ...change }); setFeedback(null); };
+  const changed = (hasCity && cityDraft.trim() !== "") || selected === "text" || (selected === "pet" && petDraft !== null);
   const ready = selected !== "text" || (lines !== null && device.textSupported === true);
   const buttonIsDone = onScreenNow && !changed;
 
@@ -175,6 +198,7 @@ export default function Dashboard() {
     setFeedback(null);
     const body: Record<string, string | undefined> = { device: device.device, display: selected };
     if (selected === "text") body.text = draft;
+    if (selected === "pet") Object.assign(body, { skin: pet.skin, face: pet.face, text: cleanSay(pet.say) });
     if (hasCity && cityDraft.trim()) body.city = cityDraft.trim();
     try {
       const response = await fetch("/api/device", {
@@ -186,6 +210,7 @@ export default function Dashboard() {
       if (!response.ok) throw new Error(result.message ?? "La placa no aceptó el cambio.");
       setDevice((state) => ({ ...state, ...result, connected: true }));
       if (body.city) { setCityDraft(""); setFeedback({ ok: true, text: result.message ?? "Listo." }); }
+      if (selected === "pet") setPetDraft(null);
       await refresh();
     } catch (error) {
       setFeedback({ ok: false, text: error instanceof Error ? error.message : "Error de conexión." });
@@ -193,6 +218,42 @@ export default function Dashboard() {
       setSending(false);
     }
   }
+
+  // Groq elige la frase y la cara (contestando lo que escribiste, si escribiste algo)
+  // y el servidor las manda a la placa.
+  async function talk(message?: string) {
+    if (!online || talking || sending) return;
+    setTalking(true);
+    setChatError(null);
+    setPending(message ?? null);
+    try {
+      const response = await fetch("/api/device", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device: device.device, action: "talk", skin: pet.skin, ...(message ? { message } : {}) }),
+      });
+      const result = (await response.json()) as DeviceState;
+      if (result.chat) setDevice((state) => ({ ...state, chat: result.chat }));
+      if (!response.ok || !result.pet) throw new Error(result.message ?? "La mascota no pudo hablar.");
+      if (message) setChatDraft("");
+      setPetDraft(null);
+      setDevice((state) => ({ ...state, display: "pet", pet: result.pet }));
+      void refresh();
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : "Error de conexión.");
+    } finally {
+      setTalking(false);
+      setPending(null);
+    }
+  }
+
+  const chat = device.chat ?? [];
+  const petName = PET_NAMES[pet.skin];
+  // El chat baja solo al último mensaje.
+  useEffect(() => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [chat.length, pending, talking, selected]);
 
   async function restart() {
     if (!online || restartBusy || !window.confirm(`¿Reiniciar ${boardName}? La pantalla se apaga unos segundos y la placa vuelve a conectarse al Wi-Fi.`)) return;
@@ -279,10 +340,83 @@ export default function Dashboard() {
 
             <div className="screen-well">
               <ScreenPreview mode={stageMode} ip={device.ip} city={stageCity} weather={stageWeather}
-                lines={lines ?? undefined} size={256} animate
+                lines={lines ?? undefined} pet={pet} size={256} animate
                 label={online ? `Vista de la escena ${selectedScene.label}` : "La placa no responde"} />
             </div>
 
+            {selected === "pet" ? (
+              <div className="settings">
+                <div className="field">
+                  <span className="label" id="pet-skin-label">Personaje</span>
+                  <div className="seg" role="radiogroup" aria-labelledby="pet-skin-label">
+                    {PET_SKINS.map((skin) => (
+                      <button key={skin} type="button" role="radio" aria-checked={pet.skin === skin}
+                        onClick={() => editPet({ skin })}>{SKIN_LABELS[skin]} <span className="seg-name">{PET_NAMES[skin]}</span></button>
+                    ))}
+                  </div>
+                </div>
+
+                {device.aiSupported && (
+                  <div className="chat">
+                    <ol className="chat-log" ref={logRef} aria-label={`Charla con ${petName}`} aria-live="polite">
+                      {chat.length === 0 && !pending && !talking && (
+                        <li className="chat-empty">Todavía no hablaron. Escribile algo a {petName} o tocá <b>Que hable sola</b>: contesta en la pantalla en un segundo.</li>
+                      )}
+                      {chat.map((entry, i) => (
+                        <li key={`${entry.at}-${i}`} className={`msg ${entry.from}`}>
+                          <p>{entry.text}</p>
+                          <span className="msg-meta">
+                            {entry.from === "pet" ? `${PET_NAMES[entry.skin]} · ${FACE_LABELS[entry.face].toLowerCase()}` : "Vos"} · <span className="mono">{hhmm(entry.at)}</span>
+                          </span>
+                        </li>
+                      ))}
+                      {pending && <li className="msg you"><p>{pending}</p><span className="msg-meta">Vos · enviando</span></li>}
+                      {talking && <li className="msg pet typing" aria-label={`${petName} está pensando`}><p><span /><span /><span /></p></li>}
+                    </ol>
+                    <form className="chat-form" onSubmit={(event) => { event.preventDefault(); if (chatDraft.trim()) void talk(chatDraft.trim()); }}>
+                      <label className="sr-only" htmlFor="chat-input">Mensaje para {petName}</label>
+                      <input id="chat-input" value={chatDraft} maxLength={CHAT_MAX} autoComplete="off"
+                        placeholder={`Decile algo a ${petName}…`} onChange={(event) => { setChatDraft(event.target.value); setChatError(null); }} />
+                      <button className="primary" disabled={!online || talking || !chatDraft.trim()}>Enviar</button>
+                    </form>
+                    <div className="chat-foot">
+                      <button type="button" className="ghost" disabled={!online || talking} onClick={() => void talk()}>Que hable sola</button>
+                      {chatError
+                        ? <span className="feedback error" role="status">{chatError}</span>
+                        : <span className="help">Contesta según la hora, el clima y lo que vienen hablando.</span>}
+                    </div>
+                  </div>
+                )}
+
+                <details className="manual" open={!device.aiSupported}>
+                  <summary>Escribir a mano</summary>
+                  <form className="settings" onSubmit={(event) => { event.preventDefault(); void show(); }}>
+                    <div className="field">
+                      <label htmlFor="pet-face">Cara</label>
+                      <select id="pet-face" value={pet.face} onChange={(event) => editPet({ face: event.target.value as PetFace })}>
+                        {PET_FACES.map((face) => <option key={face} value={face}>{FACE_LABELS[face]}</option>)}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="pet-say">Frase</label>
+                      <input id="pet-say" value={pet.say} maxLength={PET_SAY_MAX} autoComplete="off"
+                        placeholder="Sin frase: pasea por la pantalla" aria-describedby="pet-say-help"
+                        onChange={(event) => editPet({ say: event.target.value })} />
+                      <p id="pet-say-help" className="help">
+                        <span>{device.aiSupported ? "Lo que escribas acá sale tal cual, sin pasar por la IA." : "Para que charle sola, agregá GROQ_API_KEY en .env.local."}</span>
+                        <span className="mono count">{pet.say.length}/{PET_SAY_MAX}</span>
+                      </p>
+                    </div>
+                    <div className="actions">
+                      <button className="primary" disabled={!online || sending || buttonIsDone}>
+                        {sending ? "Enviando…" : buttonIsDone ? "En pantalla" : "Mostrar en pantalla"}
+                      </button>
+                      {feedback && <span className={feedback.ok ? "feedback" : "feedback error"} role="status">{feedback.text}</span>}
+                    </div>
+                  </form>
+                </details>
+              </div>
+            ) : (
             <form className="settings" onSubmit={(event) => { event.preventDefault(); void show(); }}>
               {hasCity && (
                 <div className="field">
@@ -316,6 +450,7 @@ export default function Dashboard() {
                 {feedback && <span className={feedback.ok ? "feedback" : "feedback error"} role="status">{feedback.text}</span>}
               </div>
             </form>
+            )}
           </section>
 
           <section className="scenes" aria-labelledby="scenes-title">
@@ -328,7 +463,8 @@ export default function Dashboard() {
                     <button type="button" className="scene-row" aria-pressed={scene.id === selected}
                       style={{ "--hue": scene.hue } as React.CSSProperties} onClick={() => pickScene(scene.id)}>
                       <ScreenPreview mode={scene.id} ip={device.ip} city={device.weatherCity} weather={device.weather}
-                        lines={scene.id === "text" ? lines ?? ["HOLA"] : undefined} size={48} />
+                        lines={scene.id === "text" ? lines ?? ["HOLA"] : undefined}
+                        pet={scene.id === "pet" ? { ...(device.pet ?? { skin: "alien", face: "neutral" }), say: "" } : undefined} size={48} />
                       <span className="scene-text">
                         <span className="scene-name">{scene.label}</span>
                         <span className="scene-about">{scene.about}</span>

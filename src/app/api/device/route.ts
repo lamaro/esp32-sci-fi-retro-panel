@@ -1,7 +1,9 @@
 import { displayLines } from "@/components/display-text";
+import { cleanSay, isFace, isSkin, type PetState } from "@/components/pet-data";
+import { aiConfigured, askPet, chatOf, USER_MESSAGE_MAX } from "@/lib/pet-ai";
 import { NextRequest } from "next/server";
 
-type DeviceReply = { online?: unknown; led?: unknown; uptime?: unknown; ip?: unknown; display?: unknown; scene?: unknown; textSupported?: unknown; weatherCity?: unknown; weather?: unknown };
+type DeviceReply = { online?: unknown; led?: unknown; uptime?: unknown; ip?: unknown; display?: unknown; scene?: unknown; textSupported?: unknown; weatherCity?: unknown; weather?: unknown; pet?: unknown };
 type GeoResult = { name?: unknown; latitude?: unknown; longitude?: unknown; admin1?: unknown; country?: unknown };
 
 const plain = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -95,7 +97,9 @@ async function callDevice(config: Config, path: "/api/status" | "/api/led" | "/a
       ...init,
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.timeout(2500),
+      // Cambiar de escena puede tardar más: la primera vez que se elige la mascota,
+      // la placa carga su código antes de responder (unos 2 s).
+      signal: AbortSignal.timeout(path === "/api/display" ? 6000 : 2500),
       headers: { Authorization: `Bearer ${config.token}`, Accept: "application/json", ...(init?.headers ?? {}) },
     });
   } catch {
@@ -128,8 +132,19 @@ export async function GET(request: NextRequest) {
     ...(typeof data.scene === "string" ? { scene: data.scene } : {}),
     ...(typeof data.weatherCity === "string" ? { weatherCity: data.weatherCity } : {}),
     ...(readWeather(data.weather) ? { weather: readWeather(data.weather) } : {}),
+    ...(readPet(data.pet) ? { pet: readPet(data.pet) } : {}),
+    aiSupported: aiConfigured(),
+    chat: chatOf(config.device.id),
     message: data.online === false ? `${config.device.name} informa que está desconectada.` : `${config.device.name} disponible en la red local.`,
   });
+}
+
+// La mascota que tiene la placa (firmware con "pet" en /api/status).
+function readPet(raw: unknown): PetState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Record<string, unknown>;
+  if (!isSkin(p.skin) || !isFace(p.face)) return null;
+  return { skin: p.skin, face: p.face, say: typeof p.say === "string" ? cleanSay(p.say) : "" };
 }
 
 // Último dato de clima que tiene la placa (firmware con "weather" en /api/status).
@@ -187,8 +202,41 @@ export async function POST(request: NextRequest) {
     return json({ configured: true, connected: true, message: "Reinicio solicitado. La placa volverá a conectarse en unos segundos." });
   }
 
+  // La mascota habla: Groq elige la frase y la cara, y se mandan a la placa.
+  if ("action" in body && body.action === "talk") {
+    if (!aiConfigured()) return json({ message: "Falta GROQ_API_KEY en .env.local." }, 503);
+    const skin = "skin" in body && isSkin(body.skin) ? body.skin : null;
+    const rawMessage = "message" in body ? body.message : undefined;
+    if (rawMessage !== undefined && (typeof rawMessage !== "string" || rawMessage.trim().length > USER_MESSAGE_MAX)) {
+      return json({ message: `Escribí hasta ${USER_MESSAGE_MAX} caracteres.` }, 400);
+    }
+    const message = typeof rawMessage === "string" && rawMessage.trim() ? rawMessage.trim().replace(/\s+/g, " ") : undefined;
+    const statusResponse = await callDevice(config, "/api/status");
+    const status = statusResponse?.ok ? ((await statusResponse.json().catch(() => null)) as DeviceReply | null) : null;
+    if (!status) return json({ configured: true, connected: false, message: `${config.device.name} no responde.` }, 502);
+    const weather = readWeather(status.weather);
+    let pet: PetState;
+    let chat;
+    try {
+      ({ pet, chat } = await askPet({
+        deviceId: config.device.id, boardName: config.device.name,
+        skin: skin ?? readPet(status.pet)?.skin ?? "alien",
+        weather, city: typeof status.weatherCity === "string" ? status.weatherCity : undefined, message,
+      }));
+    } catch (error) {
+      return json({ configured: true, connected: true, message: error instanceof Error ? error.message : "Groq no respondió." }, 502);
+    }
+    const response = await callDevice(config, "/api/display", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "pet", skin: pet.skin, face: pet.face, text: pet.say }),
+    });
+    if (!response?.ok) return json({ configured: true, connected: false, pet, chat, message: "Contestó, pero la placa no recibió la frase." }, 502);
+    return json({ configured: true, connected: true, display: "pet", pet, chat, message: "Dijo algo nuevo." });
+  }
+
   if ("display" in body) {
-    const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "random"] as const;
+    const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "pet", "random"] as const;
     if (typeof body.display !== "string" || !modes.includes(body.display as (typeof modes)[number])) {
       return json({ configured: false, connected: false, message: "Elegí un modo de pantalla válido." }, 400);
     }
@@ -207,15 +255,28 @@ export async function POST(request: NextRequest) {
       place = await geocode(cityQuery);
       if (!place) return json({ message: `No encontramos "${cityQuery.trim()}". Probá con "Ciudad, país".` }, 404);
     }
+    // Mascota a mano: personaje, cara y frase elegidos en el panel.
+    let pet: PetState | null = null;
+    if (body.display === "pet") {
+      const skin = "skin" in body ? body.skin : undefined;
+      const face = "face" in body ? body.face : undefined;
+      const say = "text" in body ? body.text : "";
+      if (!isSkin(skin) || !isFace(face) || typeof say !== "string") return json({ message: "Elegí un personaje y una cara." }, 400);
+      pet = { skin, face, say: cleanSay(say) };
+    }
     const response = await callDevice(config, "/api/display", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: body.display, ...(lines ? { text: lines.join("\n") } : {}), ...(place ? { city: place.city } : {}) }),
+      body: JSON.stringify({
+        mode: body.display, ...(lines ? { text: lines.join("\n") } : {}), ...(place ? { city: place.city } : {}),
+        ...(pet ? { skin: pet.skin, face: pet.face, text: pet.say } : {}),
+      }),
     });
     if (!response?.ok) return json({ configured: true, connected: false, message: "No se pudo enviar el modo a la pantalla." }, 502);
     return json({
       configured: true, connected: true, display: body.display,
       ...(place ? { weatherCity: place.city.name } : {}),
+      ...(pet ? { pet } : {}),
       message: place ? `${body.display === "forecast" ? "Pronóstico" : "Clima"} de ${place.label}.` : "Modo enviado a la pantalla.",
     });
   }

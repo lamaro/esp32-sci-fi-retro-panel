@@ -1,9 +1,10 @@
 // Réplica en SVG de la pantalla ST7735 de 128 × 128. Las coordenadas siguen a
 // display_ui.py; los colores son los que se ven en la pantalla real.
+import { SPRITES, wrapSay, type PetState } from "./pet-data";
 
 export type SceneId =
   | "status" | "sunset" | "colors" | "animation" | "console"
-  | "hacker" | "fatal" | "weather" | "forecast" | "random";
+  | "hacker" | "fatal" | "weather" | "forecast" | "pet" | "random";
 
 export type PreviewMode = SceneId | "text" | "offline" | "idle";
 
@@ -56,10 +57,177 @@ function SmallIcon({ code, cx, cy }: { code: number; cx: number; cy: number }) {
   </>;
 }
 
-type SceneProps = { mode: PreviewMode; ip?: string; city?: string; lines?: string[]; weather?: WeatherData | null };
+// Colores RGB565 de pet_ui.py, pasados a hex.
+const P = {
+  eye: "#52e6ff", bubble: "#eeefee", bubbleInk: "#101418", pink: "#ff3031", red: "#ff0000",
+  sky: "#39b2ff", gray: "#848284", yellow: "#ffff00", slate: "#424142", white: "#ffffff",
+  grass: "#285a46", soil: "#0a1814", pebble: "#1e4637",
+};
 
-function Scene({ mode, ip, city, lines, weather }: SceneProps) {
+function Heart({ cx, cy, s, fill }: { cx: number; cy: number; s: number; fill: string }) {
+  return <>
+    <circle cx={cx - s} cy={cy - s / 2} r={s + 0.5} fill={fill} />
+    <circle cx={cx + s} cy={cy - s / 2} r={s + 0.5} fill={fill} />
+    <polygon points={`${cx - 2 * s - 0.5},${cy - 1} ${cx + 2 * s + 1.5},${cy - 1} ${cx + 0.5},${cy + 2 * s}`} fill={fill} />
+  </>;
+}
+
+// Media corona de grosor t (^ arriba, u abajo), como arc() en pet_ui.py.
+function Arc({ cx, cy, r, t, upper, color }: { cx: number; cy: number; r: number; t: number; upper: boolean; color: string }) {
+  const rr = r - t / 2 + 0.5;
+  return <path d={`M ${cx - rr + 0.5} ${cy + 0.5} A ${rr} ${rr} 0 0 ${upper ? 1 : 0} ${cx + rr + 0.5} ${cy + 0.5}`}
+    fill="none" stroke={color} strokeWidth={t} shapeRendering="auto" />;
+}
+
+function Line({ x0, y0, x1, y1, t, color }: { x0: number; y0: number; x1: number; y1: number; t: number; color: string }) {
+  return <line x1={x0 + t / 2} y1={y0 + t / 2} x2={x1 + t / 2} y2={y1 + t / 2} stroke={color} strokeWidth={t} strokeLinecap="square" shapeRendering="auto" />;
+}
+
+function Bubble({ say, top, tailX, tailUp }: { say: string; top: number; tailX: number; tailUp: boolean }) {
+  const lines = wrapSay(say);
+  const h = lines.length === 1 ? 18 : 28;
+  return <>
+    <rect x="2" y={top} width="124" height={h} rx="6" fill={P.bubble} />
+    {tailUp
+      ? <polygon points={`${tailX - 5},${top} ${tailX + 5},${top} ${tailX},${top - 5}`} fill={P.bubble} />
+      : <polygon points={`${tailX - 5},${top + h} ${tailX + 5},${top + h} ${tailX},${top + h + 5}`} fill={P.bubble} />}
+    {lines.map((line, i) => (
+      <T key={i} x={64} y={top + (lines.length === 1 ? 5 : 4) + i * 10} s={0.95} fill={P.bubbleInk} anchor="middle">{line}</T>
+    ))}
+  </>;
+}
+
+// El personaje de cuerpo entero, quieto en el centro (draw_pet_body en pet_ui.py).
+function PetBody({ pet }: { pet: PetState & { skin: "alien" | "human" } }) {
+  const sk = SPRITES[pet.skin];
+  const face = pet.face;
+  const s = 3;
+  const x0 = 46;
+  const y0 = 117 - sk.rows.length * s + (face === "sad" ? 1 : 0);
+  const px = (cx: number, cy: number, color: string, key: string) =>
+    <rect key={key} x={x0 + cx * s} y={y0 + cy * s} width={s} height={s} fill={color} />;
+  const out: React.ReactNode[] = [];
+  sk.rows.forEach((row, r) => [...row].forEach((ch, c) => { if (ch !== ".") out.push(px(c, r, sk.pal[ch], `b${r}-${c}`)); }));
+  const sh = sk.shoulder, arm = sk.pal[sk.arm], hand = sk.pal[sk.hand];
+  const up = face === "surprised";
+  const upL = up || face === "happy";
+  [[2, 1, 0, upL], [9, 10, 11, up]].forEach(([ax, ox, ex2, u], side) => {
+    const a = ax as number, o = ox as number, e = ex2 as number;
+    if (u) out.push(px(a, sh, arm, `a${side}0`), px(o, sh - 1, arm, `a${side}1`), px(e, sh - 2, arm, `a${side}2`), px(e, sh - 3, hand, `a${side}3`));
+    else out.push(px(a, sh, arm, `a${side}0`), px(a, sh + 1, arm, `a${side}1`), px(a, sh + 2, arm, `a${side}2`), px(a, sh + 3, hand, `a${side}3`));
+  });
+  sk.eyes.forEach(([ex, ey, w, h], i) => {
+    const left = i === 0;
+    const k = `e${i}`;
+    if ((face === "happy" || face === "love") && !(face === "love" && w >= 3)) {
+      out.push(px(left ? ex - 1 : ex + w, ey + 1, sk.ink, `${k}a`));
+      for (let j = 0; j < w; j++) out.push(px(ex + j, ey, sk.ink, `${k}b${j}`));
+      if (w > 1) out.push(px(left ? ex + w : ex - 1, ey + 1, sk.ink, `${k}c`));
+    } else if (face === "love") {
+      [[0, 0], [2, 0], [0, 1], [1, 1], [2, 1], [1, 2]].forEach(([cx, cy], j) => out.push(px(ex + cx, ey + cy, P.red, `${k}h${j}`)));
+    } else if (face === "sleepy") {
+      for (let j = 0; j < w; j++) out.push(px(ex + j, ey + h - 1, sk.ink, `${k}z${j}`));
+      if (w === 1) out.push(px(left ? ex - 1 : ex + 1, ey + h - 1, sk.ink, `${k}zz`));
+    } else if (face === "thinking") {
+      for (let j = 0; j < w; j++) out.push(px(ex + j, ey, sk.ink, `${k}t${j}`));
+    } else {
+      for (let j = 0; j < w; j++) for (let q = 0; q < h; q++) out.push(px(ex + j, ey + q, sk.ink, `${k}o${j}${q}`));
+      if (w >= 3) out.push(px(ex, ey, P.white, `${k}w`));
+    }
+    if (face === "angry" || face === "sad") {
+      const color = face === "angry" ? P.red : sk.ink;
+      for (let j = 0; j <= w; j++) {
+        const dy = Math.floor((j * 2) / (w + 1));
+        const bx = left ? ex - 1 + j : ex + w - j;
+        out.push(px(bx, face === "angry" ? ey - 2 + dy : ey - 1 - dy, color, `${k}br${j}`));
+      }
+    } else if (face === "surprised") {
+      for (let j = 0; j < w; j++) out.push(px(ex + j, ey - 2, sk.ink, `${k}s${j}`));
+    }
+  });
+  if (face === "happy" || face === "love") sk.cheeks.forEach(([cx, cy], i) => out.push(px(cx, cy, P.pink, `c${i}`)));
+  const [mx, my] = sk.mouth;
+  const shape = face === "happy" || face === "love" ? [[-1, 0], [0, 1], [1, 1], [2, 0]]
+    : face === "sad" || face === "angry" ? [[-1, 1], [0, 0], [1, 0], [2, 1]]
+    : face === "surprised" ? [[0, 0], [1, 0], [0, 1], [1, 1]]
+    : face === "thinking" ? [[1, 0], [2, 0]] : [[0, 0], [1, 0]];
+  shape.forEach(([cx, cy], i) => out.push(px(mx + cx, my + cy, face === "surprised" ? sk.lips : sk.ink, `m${i}`)));
+  const hx = x0 + 18, hy = y0;
+  return <>
+    <rect width="128" height="128" fill="#000" />
+    {[[14, 44], [40, 58], [102, 50], [120, 70], [70, 40], [26, 84], [112, 92]].map(([x, y]) => <rect key={`${x}-${y}`} x={x} y={y} width="1" height="1" fill={P.slate} />)}
+    <rect y="117" width="128" height="1" fill={P.grass} />
+    <rect y="118" width="128" height="10" fill={P.soil} />
+    {out}
+    {face === "sad" && <rect x={x0 + sk.eyes[0][0] * s} y={y0 + (sk.eyes[0][1] + sk.eyes[0][3]) * s} width={s} height={s} fill={P.sky} />}
+    {face === "sleepy" && <><T x={hx + 14} y={hy - 8} s={1.45} fill={P.sky}>Z</T><T x={hx + 24} y={hy - 15} s={0.75} fill={P.sky}>Z</T></>}
+    {face === "surprised" && <T x={hx + 18} y={hy - 6} s={1.45} fill={P.yellow}>!</T>}
+    {face === "love" && <><Heart cx={hx - 14} cy={hy - 6} s={2} fill={P.pink} /><Heart cx={hx + 16} cy={hy - 12} s={3} fill={P.red} /></>}
+    {face === "angry" && <><circle cx={hx - 12} cy={hy - 4} r="2" fill={P.gray} /><circle cx={hx + 12} cy={hy - 7} r="3" fill={P.gray} /></>}
+    {face === "thinking" && <circle cx={hx + 14} cy={hy - 4} r="1.5" fill={P.sky} />}
+    {pet.say && <Bubble say={pet.say} top={2} tailX={hx} tailUp={false} />}
+  </>;
+}
+
+// La carita sola (draw_pet_face en pet_ui.py).
+function PetFaceScreen({ pet }: { pet: PetState }) {
+  const face = pet.face;
+  const talk = Boolean(pet.say);
+  const cy = talk ? 40 : 50;
+  const my = cy + 30;
+  const lx = 40, rx = 88;
+  const parts: React.ReactNode[] = [];
+  if (face === "happy") {
+    parts.push(<Arc key="l" cx={lx} cy={cy + 6} r={12} t={5} upper color={P.eye} />, <Arc key="r" cx={rx} cy={cy + 6} r={12} t={5} upper color={P.eye} />,
+      <circle key="c1" cx="20" cy={cy + 14} r="5" fill={P.pink} />, <circle key="c2" cx="108" cy={cy + 14} r="5" fill={P.pink} />,
+      <Arc key="m" cx={64} cy={my - 8} r={14} t={4} upper={false} color={P.eye} />);
+  } else if (face === "love") {
+    parts.push(<Heart key="l" cx={lx} cy={cy - 2} s={6} fill={P.pink} />, <Heart key="r" cx={rx} cy={cy - 2} s={6} fill={P.pink} />,
+      <Arc key="m" cx={64} cy={my - 6} r={11} t={4} upper={false} color={P.eye} />);
+  } else if (face === "sleepy") {
+    parts.push(<Arc key="l" cx={lx} cy={cy - 2} r={11} t={3} upper={false} color={P.eye} />, <Arc key="r" cx={rx} cy={cy - 2} r={11} t={3} upper={false} color={P.eye} />,
+      <circle key="m" cx="64" cy={my} r="3" fill="none" stroke={P.eye} strokeWidth="2" />,
+      <T key="z" x={98} y={talk ? 14 : 20} s={1.45} fill={P.sky}>Z</T>, <T key="z2" x={114} y={talk ? 6 : 12} s={0.75} fill={P.sky}>Z</T>);
+  } else {
+    let w = face === "surprised" ? 26 : 22, h = face === "surprised" ? 32 : 26;
+    const dx = face === "thinking" ? 5 : 0;
+    let dy = face === "thinking" ? -5 : 0;
+    if (face === "sad" || face === "angry") { h = 22; dy = 3; }
+    w = Math.max(w, 0);
+    for (const x of [lx, rx]) parts.push(<rect key={`e${x}`} x={x + dx - w / 2} y={cy + dy - h / 2} width={w} height={h} rx="8" fill={P.eye} />);
+    if (face === "sad") {
+      parts.push(<Line key="b1" x0={26} y0={cy - 10} x1={50} y1={cy - 17} t={3} color={P.eye} />, <Line key="b2" x0={78} y0={cy - 17} x1={102} y1={cy - 10} t={3} color={P.eye} />,
+        <Arc key="m" cx={64} cy={my + 10} r={12} t={4} upper color={P.eye} />, <circle key="tear" cx="30" cy={cy + 20} r="3" fill={P.sky} />);
+    } else if (face === "angry") {
+      parts.push(<polygon key="k1" points={`20,${cy - 22} 58,${cy - 22} 58,${cy - 2} 20,${cy - 16}`} fill="#000" />,
+        <polygon key="k2" points={`70,${cy - 22} 108,${cy - 22} 108,${cy - 16} 70,${cy - 2}`} fill="#000" />,
+        <Line key="b1" x0={26} y0={cy - 13} x1={52} y1={cy - 4} t={4} color={P.red} />, <Line key="b2" x0={76} y0={cy - 4} x1={102} y1={cy - 13} t={4} color={P.red} />,
+        <Arc key="m" cx={64} cy={my + 9} r={10} t={4} upper color={P.eye} />);
+    } else if (face === "surprised") {
+      parts.push(<Arc key="b1" cx={lx} cy={cy - 18} r={12} t={3} upper color={P.eye} />, <Arc key="b2" cx={rx} cy={cy - 18} r={12} t={3} upper color={P.eye} />,
+        <circle key="m" cx="64" cy={my + 2} r="6.5" fill="none" stroke={P.eye} strokeWidth="3" />);
+    } else if (face === "thinking") {
+      parts.push(<Line key="b" x0={rx - 6} y0={cy - 24} x1={rx + 14} y1={cy - 28} t={3} color={P.eye} />,
+        <rect key="m" x="66" y={my} width="16" height="3" fill={P.eye} />, <circle key="d" cx="100" cy={talk ? 10 : 14} r="2" fill={P.sky} />);
+    } else {
+      parts.push(<Arc key="m" cx={64} cy={my - 6} r={8} t={3} upper={false} color={P.eye} />);
+    }
+  }
+  return <>
+    <rect width="128" height="128" fill="#000" />
+    {parts}
+    {talk && <Bubble say={pet.say} top={95} tailX={64} tailUp />}
+  </>;
+}
+
+type SceneProps = { mode: PreviewMode; ip?: string; city?: string; lines?: string[]; weather?: WeatherData | null; pet?: PetState };
+
+function Scene({ mode, ip, city, lines, weather, pet }: SceneProps) {
   switch (mode) {
+    case "pet": {
+      const shown = pet ?? { skin: "alien" as const, face: "neutral" as const, say: "" };
+      return shown.skin === "face" ? <PetFaceScreen pet={shown} /> : <PetBody pet={{ ...shown, skin: shown.skin }} />;
+    }
     case "status":
       return <>
         <rect width="128" height="128" fill={C.navy} />
