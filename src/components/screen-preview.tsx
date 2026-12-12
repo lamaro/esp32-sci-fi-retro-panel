@@ -220,9 +220,27 @@ function PetFaceScreen({ pet }: { pet: PetState }) {
   </>;
 }
 
-type SceneProps = { mode: PreviewMode; ip?: string; city?: string; lines?: string[]; weather?: WeatherData | null; pet?: PetState };
+// Como draw_signal() en la placa: barras, dBm y una palabra según la señal Wi-Fi.
+export function signal(rssi?: number) {
+  if (rssi === undefined) return { bars: 0, color: C.gray, word: "midiendo" };
+  if (rssi >= -60) return { bars: 4, color: C.term, word: "muy buena" };
+  if (rssi >= -67) return { bars: 3, color: C.term, word: "buena" };
+  if (rssi >= -75) return { bars: 2, color: C.yellow, word: "justa" };
+  return { bars: 1, color: C.orange, word: "débil" };
+}
 
-function Scene({ mode, ip, city, lines, weather, pet }: SceneProps) {
+function Signal({ rssi }: { rssi?: number }) {
+  const { bars, color, word } = signal(rssi);
+  return <>
+    {[0, 1, 2, 3].map((i) => <rect key={i} x={10 + i * 5} y={60 - i * 4} width="3" height={4 + i * 4} fill={i < bars ? color : "#424142"} />)}
+    <T x={34} y={47} s={1.45}>{rssi === undefined ? "--" : rssi} DBM</T>
+    <T x={34} y={62} fill={color}>{rssi === undefined ? "MIDIENDO" : `SENAL ${word.toUpperCase().replace("É", "E")}`}</T>
+  </>;
+}
+
+type SceneProps = { mode: PreviewMode; ip?: string; rssi?: number; city?: string; lines?: string[]; weather?: WeatherData | null; pet?: PetState };
+
+function Scene({ mode, ip, rssi, city, lines, weather, pet }: SceneProps) {
   switch (mode) {
     case "pet": {
       const shown = pet ?? { skin: "alien" as const, face: "neutral" as const, say: "" };
@@ -234,7 +252,7 @@ function Scene({ mode, ip, city, lines, weather, pet }: SceneProps) {
         <rect width="128" height="5" fill={C.green} />
         <T x={10} y={15} s={1.45}>ESP32 ONLINE</T>
         <rect x="10" y="39" width="108" height="1" fill={C.teal} />
-        <T x={10} y={52} s={1.45} fill={C.yellow}>WIFI OK</T>
+        <Signal rssi={rssi} />
         <T x={10} y={79}>IP LOCAL</T>
         <T x={10} y={94} fill={C.teal}>{ip || "0.0.0.0"}</T>
         <T x={10} y={113}>NEXTJS READY</T>

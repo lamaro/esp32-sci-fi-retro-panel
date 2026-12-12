@@ -7,7 +7,8 @@ import {
   cleanSay, FACE_LABELS, PET_FACES, PET_NAMES, PET_SAY_MAX, PET_SKINS, SKIN_LABELS,
   type ChatEntry, type PetFace, type PetState,
 } from "./pet-data";
-import { ScreenPreview, type PreviewMode, type SceneId, type WeatherData } from "./screen-preview";
+import { HistoryCard } from "./history";
+import { ScreenPreview, signal, type PreviewMode, type SceneId, type WeatherData } from "./screen-preview";
 
 type Board = { id: string; name: string };
 type Choice = SceneId | "text";
@@ -17,6 +18,7 @@ type DeviceState = {
   connected: boolean;
   uptime?: number;
   ip?: string;
+  rssi?: number;
   display?: string;
   scene?: string;
   textSupported?: boolean;
@@ -319,6 +321,10 @@ export default function Dashboard() {
             </div>
             <p className="meta">
               <span className="mono">{online && device.ip ? device.ip : "—"}</span>
+              {online && device.rssi !== undefined && <>
+                <span className="sep" aria-hidden="true">·</span>
+                <span>señal <span className="mono">{device.rssi} dBm</span> ({signal(device.rssi).word})</span>
+              </>}
               <span className="sep" aria-hidden="true">·</span>
               <span>activa <span className="mono">{online ? formatUptime(device.uptime) : "—"}</span></span>
               <span className="sep" aria-hidden="true">·</span>
@@ -339,7 +345,7 @@ export default function Dashboard() {
             </div>
 
             <div className="screen-well">
-              <ScreenPreview mode={stageMode} ip={device.ip} city={stageCity} weather={stageWeather}
+              <ScreenPreview mode={stageMode} ip={device.ip} rssi={device.rssi} city={stageCity} weather={stageWeather}
                 lines={lines ?? undefined} pet={pet} size={256} animate
                 label={online ? `Vista de la escena ${selectedScene.label}` : "La placa no responde"} />
             </div>
@@ -462,7 +468,7 @@ export default function Dashboard() {
                   <li key={scene.id}>
                     <button type="button" className="scene-row" aria-pressed={scene.id === selected}
                       style={{ "--hue": scene.hue } as React.CSSProperties} onClick={() => pickScene(scene.id)}>
-                      <ScreenPreview mode={scene.id} ip={device.ip} city={device.weatherCity} weather={device.weather}
+                      <ScreenPreview mode={scene.id} ip={device.ip} rssi={device.rssi} city={device.weatherCity} weather={device.weather}
                         lines={scene.id === "text" ? lines ?? ["HOLA"] : undefined}
                         pet={scene.id === "pet" ? { ...(device.pet ?? { skin: "alien", face: "neutral" }), say: "" } : undefined} size={48} />
                       <span className="scene-text">
@@ -477,6 +483,8 @@ export default function Dashboard() {
             </ul>
           </section>
         </div>
+
+        <HistoryCard device={device.device} name={boardName} />
       </main>
 
       <footer className="footer">
