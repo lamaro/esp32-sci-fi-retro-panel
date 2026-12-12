@@ -1,5 +1,5 @@
 import { displayLines } from "@/components/display-text";
-import { cleanSay, isFace, isSkin, type PetState } from "@/components/pet-data";
+import { cleanSay, isFace, isSkin, PET_NAMES, type PetSkin, type PetState } from "@/components/pet-data";
 import { aiConfigured, askPet, chatOf, USER_MESSAGE_MAX } from "@/lib/pet-ai";
 import { NextRequest } from "next/server";
 
@@ -239,6 +239,22 @@ export async function POST(request: NextRequest) {
     return json({ configured: true, connected: true, display: "pet", pet, chat, message: "Dijo algo nuevo." });
   }
 
+  // Dos mascotas charlan entre ellas, cada una en su placa: arranca una, contesta la otra, y así.
+  if ("action" in body && body.action === "converse") {
+    if (!aiConfigured()) return json({ message: "Falta GROQ_API_KEY en .env.local." }, 503);
+    if (conversing) return json({ message: "Ya están charlando." }, 409);
+    const onlyPet = "onlyPet" in body && body.onlyPet === true;
+    const turns = Math.min(6, Math.max(2, "turns" in body && typeof body.turns === "number" ? Math.round(body.turns) : 3));
+    conversing = true;
+    try {
+      return json(await converse(config.devices.map((d) => d.id), turns, onlyPet));
+    } catch (error) {
+      return json({ message: error instanceof Error ? error.message : "No pudieron charlar." }, 502);
+    } finally {
+      conversing = false;
+    }
+  }
+
   if ("display" in body) {
     const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "pet", "random"] as const;
     if (typeof body.display !== "string" || !modes.includes(body.display as (typeof modes)[number])) {
@@ -298,4 +314,54 @@ export async function POST(request: NextRequest) {
 
   const data = (await response.json().catch(() => null)) as DeviceReply | null;
   return json({ configured: true, connected: true, led: typeof data?.led === "boolean" ? data.led : body.led, message: "Comando enviado." });
+}
+
+let conversing = false;
+const READ_MS = 7000;   // cuánto se deja cada frase en pantalla antes de que conteste la otra
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+type Talker = { config: Config; skin: PetSkin; weather: ReturnType<typeof readWeather>; city?: string };
+
+async function converse(ids: string[], turns: number, onlyPet: boolean) {
+  const found = await Promise.all(ids.map(async (id): Promise<Talker | null> => {
+    const config = getConfig(id);
+    if (!config) return null;
+    const response = await callDevice(config, "/api/status");
+    const status = response?.ok ? ((await response.json().catch(() => null)) as DeviceReply | null) : null;
+    if (!status || status.online === false || (onlyPet && status.display !== "pet")) return null;
+    return {
+      config, skin: readPet(status.pet)?.skin ?? "alien", weather: readWeather(status.weather),
+      city: typeof status.weatherCity === "string" ? status.weatherCity : undefined,
+    };
+  }));
+  const talkers = found.filter((t): t is Talker => t !== null).sort(() => Math.random() - 0.5).slice(0, 2);
+  if (talkers.length < 2) {
+    return { lines: [], message: onlyPet ? "Hacen falta dos placas conectadas mostrando la mascota." : "Hacen falta dos placas conectadas." };
+  }
+
+  // Dos personajes iguales se llamarían igual: la segunda placa usa otro.
+  if (talkers[1].skin === talkers[0].skin) talkers[1].skin = talkers[0].skin === "human" ? "alien" : "human";
+
+  const lines: { device: string; board: string; pet: PetState }[] = [];
+  let heard: { text: string; face: PetState["face"] } | undefined;
+  let shownAt = 0;
+  for (let i = 0; i < turns; i++) {
+    const me = talkers[i % 2];
+    const other = talkers[(i + 1) % 2];
+    const { pet } = await askPet({
+      deviceId: me.config.device.id, boardName: me.config.device.name, skin: me.skin, weather: me.weather, city: me.city,
+      friend: { skin: other.skin, board: other.config.device.name, heard },
+    });
+    if (i > 0) await sleep(Math.max(0, shownAt + READ_MS - Date.now()));
+    const response = await callDevice(me.config, "/api/display", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "pet", skin: pet.skin, face: pet.face, text: pet.say }),
+    });
+    if (!response?.ok) throw new Error(`${me.config.device.name} no recibió la frase.`);
+    shownAt = Date.now();
+    lines.push({ device: me.config.device.id, board: me.config.device.name, pet });
+    heard = { text: pet.say, face: pet.face };
+  }
+  return { lines, message: `${PET_NAMES[talkers[0].skin]} y ${PET_NAMES[talkers[1].skin]} charlaron.` };
 }

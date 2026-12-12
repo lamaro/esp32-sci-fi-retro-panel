@@ -150,6 +150,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .msg p { margin: 0; padding: 9px 13px; border-radius: 14px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
 .msg.pet { align-self: flex-start; }
 .msg.pet p { background: var(--surface-2); border-bottom-left-radius: 4px; }
+.msg.friend { align-self: flex-start; }
+.msg.friend p { background: var(--ink-raised); border: 1px solid var(--line-strong); border-bottom-left-radius: 4px; }
 .msg.you { align-self: flex-end; justify-items: end; }
 .msg.you p { background: var(--accent-soft); color: #d1fae5; border-bottom-right-radius: 4px; }
 .msg-meta { padding: 0 4px; color: var(--text-muted); font-size: 12px; }

@@ -122,6 +122,7 @@ The Core Pi (`ssh core`, Raspberry Pi OS Lite 64-bit, Node 22) keeps the panel o
 
 - **Deploy:** `./scripts/deploy-core.sh` builds on the Mac (`output: "standalone"`) and copies the result to `~/panel`. Add `--env` to also copy `.env.local`. The systemd service is `panel`.
 - **Signal history:** `scripts/collector.mjs` asks every board for `/api/status` once a minute (timer `panel-collector`) and keeps 30 days in `~/panel-data/history.db` (SQLite, built into Node). The panel shows it under *Señal Wi-Fi*: average and worst signal, how often the board answered, and reboots, for 24 hours or 7 days. The collector is copied to `~/panel-tools/` by hand: `scp scripts/collector.mjs core:panel-tools/`.
+- **Pets that chat:** with two boards online, *Que charlen* in the pet scene makes their pets talk to each other with Groq, one line at a time on each screen (`action: "converse"`, about 20 seconds). On the Pi, the timer `pet-chat` starts a 3-line conversation every 30 minutes from 9 to 23 h, only between boards that are showing the pet.
 - **MQTT:** Mosquitto listens on `core.local:1883`, user and password only (`MQTT_USER`, `MQTT_PASSWORD` in `.env.local`). Nothing publishes yet; it is ready for the boards' firmware.
 
 ## Troubleshooting

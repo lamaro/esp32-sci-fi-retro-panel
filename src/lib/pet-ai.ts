@@ -2,7 +2,7 @@
 // GROQ_API_KEY está en .env.local y nunca llega al navegador.
 import {
   cleanSay, isFace, PET_FACES, PET_NAMES, PET_SAY_MAX,
-  type ChatEntry, type PetSkin, type PetState,
+  type ChatEntry, type PetFace, type PetSkin, type PetState,
 } from "@/components/pet-data";
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
@@ -42,9 +42,13 @@ export function aiConfigured() {
   return Boolean(process.env.GROQ_API_KEY?.trim());
 }
 
+// Otra mascota, en otra placa del escritorio: a quién le habla o quién le habló.
+export type Friend = { skin: PetSkin; board: string; heard?: { text: string; face: PetFace } };
+
 // Sin mensaje, la mascota dice algo espontáneo; con mensaje, le contesta a la persona.
-export async function askPet({ deviceId, boardName, skin, weather, city, message }: {
-  deviceId: string; boardName: string; skin: PetSkin; weather: Weather; city?: string; message?: string;
+// Con friend, charla con la mascota de otra placa: le contesta (heard) o arranca la charla.
+export async function askPet({ deviceId, boardName, skin, weather, city, message, friend }: {
+  deviceId: string; boardName: string; skin: PetSkin; weather: Weather; city?: string; message?: string; friend?: Friend;
 }): Promise<{ pet: PetState; chat: ChatEntry[] }> {
   const key = process.env.GROQ_API_KEY?.trim();
   if (!key) throw new Error("Falta GROQ_API_KEY en .env.local.");
@@ -62,10 +66,17 @@ export async function askPet({ deviceId, boardName, skin, weather, city, message
   const lastFaces = history.filter((e) => e.from === "pet").slice(-3).map((e) => e.face);
   const turns = history.slice(-CHAT_CONTEXT).map((e) => e.from === "you"
     ? { role: "user", content: e.text }
-    : { role: "assistant", content: JSON.stringify({ face: e.face, say: e.text }) });
-  const ask = message
-    ? `${context} La persona te dice: "${message}". Contestale.`
-    : `${context} Nadie te habló: decí algo espontáneo, sin repetir lo que ya dijiste.`;
+    : e.from === "friend"
+      ? { role: "user", content: `[${PET_NAMES[e.skin]}, desde la placa "${e.board}":] ${e.text}` }
+      : { role: "assistant", content: JSON.stringify({ face: e.face, say: e.text }) });
+  const friendName = friend ? PET_NAMES[friend.skin] : "";
+  const ask = friend?.heard
+    ? `${context} ${friendName}, la mascota de la placa "${friend.board}" que está al lado tuyo en el escritorio, te dice: "${friend.heard.text}". Contestale a ${friendName}, siguiendo la charla.`
+    : friend
+      ? `${context} Al lado tuyo en el escritorio está la placa "${friend.board}", donde vive ${friendName}. Arrancá una charla con ${friendName}: decile algo, sin repetir lo que ya dijiste.`
+      : message
+        ? `${context} La persona te dice: "${message}". Contestale.`
+        : `${context} Nadie te habló: decí algo espontáneo, sin repetir lo que ya dijiste.`;
 
   const request = JSON.stringify({
     model: MODEL,
@@ -76,7 +87,7 @@ export async function askPet({ deviceId, boardName, skin, weather, city, message
     messages: [
       {
         role: "system",
-        content: `${PERSONAS[skin]} Sos como una mascota virtual que vive en una pantalla chiquita y charla con quien la mira. Hablás en español rioplatense, en una frase corta y con gracia, sin emojis. Respondé SOLO un JSON: {"face": una de ${PET_FACES.join("|")}, "say": frase de hasta ${PET_SAY_MAX} caracteres}. La pantalla corta lo que sobra, así que la frase tiene que estar completa y entrar entera: si no entra, decí algo más corto. La cara tiene que ir con lo que decís y conviene variarla${lastFaces.length ? ` (las últimas fueron ${lastFaces.join(", ")})` : ""}.`,
+        content: `${PERSONAS[skin]} Sos como una mascota virtual que vive en una pantalla chiquita y charla con quien la mira y con las mascotas de las otras placas del escritorio. Hablás en español rioplatense, en una frase corta y con gracia, sin emojis. Respondé SOLO un JSON: {"face": una de ${PET_FACES.join("|")}, "say": frase de hasta ${PET_SAY_MAX} caracteres}. La pantalla corta lo que sobra, así que la frase tiene que estar completa y entrar entera: si no entra, decí algo más corto. La cara tiene que ir con lo que decís y conviene variarla${lastFaces.length ? ` (las últimas fueron ${lastFaces.join(", ")})` : ""}.`,
       },
       ...turns,
       { role: "user", content: ask },
@@ -116,7 +127,8 @@ export async function askPet({ deviceId, boardName, skin, weather, city, message
 
   const at = new Date().toISOString();
   const added: ChatEntry[] = [
-    ...(message ? [{ from: "you" as const, text: message, at }] : []),
+    ...(message && !friend ? [{ from: "you" as const, text: message, at }] : []),
+    ...(friend?.heard ? [{ from: "friend" as const, text: friend.heard.text, face: friend.heard.face, skin: friend.skin, board: friend.board, at }] : []),
     { from: "pet", text: say, face, skin, at },
   ];
   const chat = [...history, ...added].slice(-CHAT_KEEP);

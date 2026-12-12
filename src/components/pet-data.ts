@@ -15,10 +15,12 @@ export const SKIN_LABELS: Record<PetSkin, string> = { alien: "Alien", human: "Hu
 // Cómo se llama cada personaje (también lo usa la personalidad en lib/pet-ai.ts).
 export const PET_NAMES: Record<PetSkin, string> = { alien: "Zort", human: "Pixel", face: "Bip" };
 
-// Un mensaje de la charla con la mascota: lo que escribís vos o lo que contesta ella.
+// Un mensaje de la charla con la mascota: lo que escribís vos, lo que contesta ella
+// o lo que le dijo la mascota de otra placa (friend).
 export type ChatEntry =
   | { from: "you"; text: string; at: string }
-  | { from: "pet"; text: string; face: PetFace; skin: PetSkin; at: string };
+  | { from: "pet"; text: string; face: PetFace; skin: PetSkin; at: string }
+  | { from: "friend"; text: string; face: PetFace; skin: PetSkin; board: string; at: string };
 
 export const PET_SAY_MAX = 40;
 
