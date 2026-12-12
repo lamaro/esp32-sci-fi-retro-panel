@@ -1,6 +1,7 @@
 import { displayLines } from "@/components/display-text";
 import { cleanSay, isFace, isSkin, PET_NAMES, type PetSkin, type PetState } from "@/components/pet-data";
-import { aiConfigured, askPet, chatOf, USER_MESSAGE_MAX } from "@/lib/pet-ai";
+import { aiConfigured, askPet, chatOf, pickTopic, reflect, USER_MESSAGE_MAX } from "@/lib/pet-ai";
+import { homeSkins, lastSeen, loadMemory, type PetMemory, memoryContext, relationLevel, remember, saveMemory, saveTalk, selfContext } from "@/lib/pet-memory";
 import { NextRequest } from "next/server";
 
 type DeviceReply = { online?: unknown; led?: unknown; uptime?: unknown; ip?: unknown; rssi?: unknown; display?: unknown; scene?: unknown; textSupported?: unknown; weatherCity?: unknown; weather?: unknown; pet?: unknown };
@@ -91,7 +92,7 @@ function getConfig(deviceId?: string | null) {
 
 type Config = NonNullable<ReturnType<typeof getConfig>>;
 
-async function callDevice(config: Config, path: "/api/status" | "/api/led" | "/api/restart" | "/api/display", init?: RequestInit) {
+async function callDevice(config: Config, path: "/api/status" | "/api/led" | "/api/restart" | "/api/display" | "/api/pet", init?: RequestInit) {
   try {
     return await fetch(`${config.device.baseUrl}${path}`, {
       ...init,
@@ -222,10 +223,12 @@ export async function POST(request: NextRequest) {
     let pet: PetState;
     let chat;
     try {
+      const petSkin = skin ?? homeSkins()[config.device.id] ?? readPet(status.pet)?.skin ?? "alien";
+      const memory = loadMemory(config.device.id, petSkin, config.device.name);
       ({ pet, chat } = await askPet({
-        deviceId: config.device.id, boardName: config.device.name,
-        skin: skin ?? readPet(status.pet)?.skin ?? "alien",
+        deviceId: config.device.id, boardName: config.device.name, skin: petSkin,
         weather, city: typeof status.weatherCity === "string" ? status.weatherCity : undefined, message,
+        memory: selfContext(memory),
       }));
     } catch (error) {
       return json({ configured: true, connected: true, message: error instanceof Error ? error.message : "Groq no respondió." }, 502);
@@ -256,7 +259,7 @@ export async function POST(request: NextRequest) {
   }
 
   if ("display" in body) {
-    const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "pet", "random"] as const;
+    const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "pet", "life", "random"] as const;
     if (typeof body.display !== "string" || !modes.includes(body.display as (typeof modes)[number])) {
       return json({ configured: false, connected: false, message: "Elegí un modo de pantalla válido." }, 400);
     }
@@ -320,48 +323,132 @@ let conversing = false;
 const READ_MS = 7000;   // cuánto se deja cada frase en pantalla antes de que conteste la otra
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// La memoria vive en la placa (pet.json) y el Núcleo guarda una copia.
+// Si el Núcleo no la tiene (base nueva), la trae de la placa.
+async function memoryOf(config: Config, skin: PetSkin): Promise<PetMemory> {
+  const memory = loadMemory(config.device.id, skin, config.device.name);
+  if (Object.keys(memory.friends).length > 0) return memory;
+  const response = await callDevice(config, "/api/pet");
+  const saved = response?.ok ? ((await response.json().catch(() => null)) as PetMemory | null) : null;
+  if (saved && saved.v === 1 && saved.skin === skin && saved.friends && typeof saved.friends === "object") {
+    const restored = { ...memory, ...saved, board: config.device.name };
+    saveMemory(config.device.id, restored);
+    return restored;
+  }
+  return memory;
+}
+
+// Copia la memoria a la placa; si no entra (4 KB), manda menos recuerdos.
+async function sendMemory(config: Config, memory: PetMemory) {
+  let body = JSON.stringify(memory);
+  for (let keep = 6; body.length > 3800 && keep >= 0; keep -= 2) {
+    const friends = Object.fromEntries(Object.entries(memory.friends).map(([id, f]) => [id, { ...f, facts: f.facts.slice(-keep) }]));
+    body = JSON.stringify({ ...memory, friends });
+  }
+  const response = await callDevice(config, "/api/pet", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  if (!response?.ok) console.error(`pet.json: ${config.device.name} no la guardó (${response?.status ?? "sin respuesta"})`);
+}
+
 type Talker = { config: Config; skin: PetSkin; weather: ReturnType<typeof readWeather>; city?: string };
+type Line = { device: string; board: string; pet: PetState };
+
+async function readTalker(id: string, onlyPet: boolean): Promise<Talker | null> {
+  const config = getConfig(id);
+  if (!config) return null;
+  const response = await callDevice(config, "/api/status");
+  const status = response?.ok ? ((await response.json().catch(() => null)) as DeviceReply | null) : null;
+  if (!status || status.online === false || (onlyPet && status.display !== "pet" && status.display !== "life")) return null;
+  return {
+    config, skin: homeSkins()[id] ?? readPet(status.pet)?.skin ?? "alien", weather: readWeather(status.weather),
+    city: typeof status.weatherCity === "string" ? status.weatherCity : undefined,
+  };
+}
+
+async function show(talker: Talker, pet: PetState) {
+  const response = await callDevice(talker.config, "/api/display", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "pet", skin: pet.skin, face: pet.face, text: pet.say }),
+  });
+  if (!response?.ok) throw new Error(`${talker.config.device.name} no recibió la frase.`);
+}
+
+const ago = (seconds: number) => seconds < 3600 ? `${Math.max(1, Math.round(seconds / 60))} minutos` : seconds < 86400 ? `${Math.round(seconds / 3600)} horas` : `${Math.round(seconds / 86400)} días`;
 
 async function converse(ids: string[], turns: number, onlyPet: boolean) {
-  const found = await Promise.all(ids.map(async (id): Promise<Talker | null> => {
-    const config = getConfig(id);
-    if (!config) return null;
-    const response = await callDevice(config, "/api/status");
-    const status = response?.ok ? ((await response.json().catch(() => null)) as DeviceReply | null) : null;
-    if (!status || status.online === false || (onlyPet && status.display !== "pet")) return null;
-    return {
-      config, skin: readPet(status.pet)?.skin ?? "alien", weather: readWeather(status.weather),
-      city: typeof status.weatherCity === "string" ? status.weatherCity : undefined,
-    };
-  }));
+  const found = await Promise.all(ids.map((id) => readTalker(id, onlyPet)));
   const talkers = found.filter((t): t is Talker => t !== null).sort(() => Math.random() - 0.5).slice(0, 2);
+  const homes = homeSkins();
+
+  // Si la otra placa está apagada, su mascota duerme: a veces la que está sola la extraña.
+  if (talkers.length === 1 && onlyPet && Math.random() < 0.35) {
+    const me = talkers[0];
+    const awayId = ids.find((id) => id !== me.config.device.id);
+    const away = awayId ? getConfig(awayId)?.device : undefined;
+    const awaySkin = awayId ? homes[awayId] : undefined;
+    const seen = away ? lastSeen(away.id) : null;
+    // Si respondió hace poco, está despierta pero en otra escena: no duerme.
+    const asleep = seen === null || Date.now() / 1000 - seen > 300;
+    if (away && awaySkin && asleep) {
+      const memory = await memoryOf(me.config, me.skin);
+      const name = PET_NAMES[awaySkin];
+      const note = `${name} no está: su placa "${away.name}" está apagada${seen ? ` hace ${ago(Date.now() / 1000 - seen)}` : ""}, así que está durmiendo. ${memoryContext(memory, away.id, name)} Decí algo sobre eso, según cómo te llevás con ${name}.`;
+      const { pet } = await askPet({
+        deviceId: me.config.device.id, boardName: me.config.device.name, skin: me.skin, weather: me.weather, city: me.city, memory: note,
+      });
+      await show(me, pet);
+      return { lines: [{ device: me.config.device.id, board: me.config.device.name, pet }], message: `${PET_NAMES[me.skin]} está sola: ${name} duerme.` };
+    }
+  }
   if (talkers.length < 2) {
     return { lines: [], message: onlyPet ? "Hacen falta dos placas conectadas mostrando la mascota." : "Hacen falta dos placas conectadas." };
   }
 
   // Dos personajes iguales se llamarían igual: la segunda placa usa otro.
   if (talkers[1].skin === talkers[0].skin) talkers[1].skin = talkers[0].skin === "human" ? "alien" : "human";
+  const memories = await Promise.all(talkers.map((t) => memoryOf(t.config, t.skin)));
 
-  const lines: { device: string; board: string; pet: PetState }[] = [];
+  const lines: Line[] = [];
   let heard: { text: string; face: PetState["face"] } | undefined;
   let shownAt = 0;
+  const topic = pickTopic();
   for (let i = 0; i < turns; i++) {
-    const me = talkers[i % 2];
-    const other = talkers[(i + 1) % 2];
+    const meI = i % 2;
+    const me = talkers[meI];
+    const other = talkers[1 - meI];
     const { pet } = await askPet({
       deviceId: me.config.device.id, boardName: me.config.device.name, skin: me.skin, weather: me.weather, city: me.city,
-      friend: { skin: other.skin, board: other.config.device.name, heard },
+      friend: { skin: other.skin, board: other.config.device.name, heard, topic },
+      memory: memoryContext(memories[meI], other.config.device.id, PET_NAMES[other.skin]),
     });
     if (i > 0) await sleep(Math.max(0, shownAt + READ_MS - Date.now()));
-    const response = await callDevice(me.config, "/api/display", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "pet", skin: pet.skin, face: pet.face, text: pet.say }),
-    });
-    if (!response?.ok) throw new Error(`${me.config.device.name} no recibió la frase.`);
+    await show(me, pet);
     shownAt = Date.now();
     lines.push({ device: me.config.device.id, board: me.config.device.name, pet });
     heard = { text: pet.say, face: pet.face };
   }
-  return { lines, message: `${PET_NAMES[talkers[0].skin]} y ${PET_NAMES[talkers[1].skin]} charlaron.` };
+
+  // Cada una piensa cómo le fue, y eso queda en su memoria.
+  const transcript = lines.map((l) => `${PET_NAMES[l.pet.skin]}: ${l.pet.say}`).join("\n");
+  const feelings = await Promise.all(talkers.map(async (me, meI) => {
+    const other = talkers[1 - meI];
+    const otherId = other.config.device.id;
+    const before = memories[meI].friends[otherId];
+    try {
+      const r = await reflect({
+        skin: me.skin, friendSkin: other.skin, transcript,
+        known: before?.facts ?? [], level: relationLevel(before),
+      });
+      const after = remember(memories[meI], otherId, { name: PET_NAMES[other.skin], skin: other.skin, board: other.config.device.name }, r);
+      saveMemory(me.config.device.id, after);
+      await sendMemory(me.config, after);
+      return { device: me.config.device.id, delta: r.delta, mood: r.mood, level: relationLevel(after.friends[otherId]) };
+    } catch (error) {
+      console.error("reflect", error);
+      return { device: me.config.device.id, delta: 0, mood: memories[meI].mood, level: relationLevel(before) };
+    }
+  }));
+  saveTalk(talkers[0].config.device.id, talkers[1].config.device.id,
+    lines.map((l) => ({ device: l.device, name: PET_NAMES[l.pet.skin], text: l.pet.say, face: l.pet.face })));
+  return { lines, feelings, message: `${PET_NAMES[talkers[0].skin]} y ${PET_NAMES[talkers[1].skin]} charlaron.` };
 }

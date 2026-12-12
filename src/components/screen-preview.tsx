@@ -4,7 +4,7 @@ import { SPRITES, wrapSay, type PetState } from "./pet-data";
 
 export type SceneId =
   | "status" | "sunset" | "colors" | "animation" | "console"
-  | "hacker" | "fatal" | "weather" | "forecast" | "pet" | "random";
+  | "hacker" | "fatal" | "weather" | "forecast" | "pet" | "life" | "random";
 
 export type PreviewMode = SceneId | "text" | "offline" | "idle";
 
@@ -242,7 +242,8 @@ type SceneProps = { mode: PreviewMode; ip?: string; rssi?: number; city?: string
 
 function Scene({ mode, ip, rssi, city, lines, weather, pet }: SceneProps) {
   switch (mode) {
-    case "pet": {
+    case "pet":
+    case "life": {
       const shown = pet ?? { skin: "alien" as const, face: "neutral" as const, say: "" };
       return shown.skin === "face" ? <PetFaceScreen pet={shown} /> : <PetBody pet={{ ...shown, skin: shown.skin }} />;
     }

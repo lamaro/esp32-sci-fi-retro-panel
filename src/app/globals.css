@@ -201,6 +201,31 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .screen[data-animate] .preview-fatal { animation: blink .9s steps(1) infinite; }
 @keyframes orb { to { transform: translate(60px, -54px); } }
 @keyframes blink { 50% { opacity: 0; } }
+/* Mascotas: quién vive en cada placa y cómo se llevan */
+.pets { display: grid; gap: 16px; margin-bottom: 24px; padding: 24px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.pets .eyebrow { margin: 0; }
+.pets-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.pet-col { display: grid; gap: 6px; }
+.pet-col p { margin: 0; }
+.pet-name { font-size: 18px; font-weight: 600; }
+.pet-board { color: var(--text-muted); font-size: 13px; font-weight: 400; }
+.pet-state { display: flex; align-items: center; gap: 8px; color: var(--text-dim); font-size: 14px; }
+.pet-label { margin-top: 10px !important; color: var(--text-muted); font-size: 12px; }
+.pet-facts { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--text); font-size: 14px; }
+.pet-last { color: var(--text-dim); font-size: 13px; font-style: italic; }
+.pets-bond { display: grid; gap: 14px; padding-top: 4px; }
+.bond p { margin: 0; }
+.bond-label { color: var(--text-muted); font-size: 12px; }
+.bond-bar { position: relative; height: 6px; margin: 6px 0; border-radius: 3px; background: var(--surface-3); }
+.bond-bar::after { content: ""; position: absolute; left: 50%; top: -3px; width: 1px; height: 12px; background: var(--line-strong); }
+.bond-bar span { position: absolute; top: 0; height: 100%; border-radius: 3px; background: var(--accent); }
+.bond-bar span[data-bad] { background: var(--danger); }
+.bond-level { color: var(--text); font-size: 14px; }
+.bond-level .mono { color: var(--text-muted); font-size: 12px; }
+.pets-talk { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pets-talk ol { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 14px; color: var(--text-dim); }
+.pets-talk b { color: var(--text); font-weight: 600; margin-right: 6px; }
+
 /* Señal Wi-Fi: historial que junta la Pi (scripts/collector.mjs) */
 .history { display: grid; gap: 16px; margin-bottom: 64px; padding: 24px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .history-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -232,6 +257,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .stage { position: static; }
   .history-body { grid-template-columns: minmax(0, 1fr); }
+  .pets-grid { grid-template-columns: minmax(0, 1fr); }
   .history-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {

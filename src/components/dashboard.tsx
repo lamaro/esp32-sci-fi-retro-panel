@@ -8,6 +8,7 @@ import {
   type ChatEntry, type PetFace, type PetState,
 } from "./pet-data";
 import { HistoryCard } from "./history";
+import { PetsCard } from "./pets-card";
 import { ScreenPreview, signal, type PreviewMode, type SceneId, type WeatherData } from "./screen-preview";
 
 type Board = { id: string; name: string };
@@ -40,6 +41,7 @@ const SCENES: { id: Choice; label: string; about: string; hue: string }[] = [
   { id: "forecast", label: "Pronóstico", about: "Los próximos 3 días", hue: "#3d9fff" },
   { id: "text", label: "Texto", about: "Tu mensaje, en dos líneas", hue: "#f4f7f5" },
   { id: "pet", label: "Mascota", about: "Un personaje que habla con IA", hue: "#6edc5a" },
+  { id: "life", label: "Vida propia", about: "Su mascota vive sola, sin IA", hue: "#9be07a" },
   { id: "status", label: "Estado e IP", about: "Wi-Fi y dirección de la placa", hue: "#2eae62" },
   { id: "console", label: "Consola", about: "Arranque de MicroPython", hue: "#3dfc35" },
   { id: "hacker", label: "Terminal hacker", about: "Una intrusión de película", hue: "#22c55e" },
@@ -369,7 +371,7 @@ export default function Dashboard() {
 
             <div className="screen-well">
               <ScreenPreview mode={stageMode} ip={device.ip} rssi={device.rssi} city={stageCity} weather={stageWeather}
-                lines={lines ?? undefined} pet={pet} size={256} animate
+                lines={lines ?? undefined} pet={selected === "life" ? { ...(device.pet ?? { skin: "alien", face: "neutral" }), say: device.pet?.say ?? "" } : pet} size={256} animate
                 label={online ? `Vista de la escena ${selectedScene.label}` : "La placa no responde"} />
             </div>
 
@@ -500,7 +502,7 @@ export default function Dashboard() {
                       style={{ "--hue": scene.hue } as React.CSSProperties} onClick={() => pickScene(scene.id)}>
                       <ScreenPreview mode={scene.id} ip={device.ip} rssi={device.rssi} city={device.weatherCity} weather={device.weather}
                         lines={scene.id === "text" ? lines ?? ["HOLA"] : undefined}
-                        pet={scene.id === "pet" ? { ...(device.pet ?? { skin: "alien", face: "neutral" }), say: "" } : undefined} size={48} />
+                        pet={scene.id === "pet" || scene.id === "life" ? { ...(device.pet ?? { skin: "alien", face: "neutral" }), say: "" } : undefined} size={48} />
                       <span className="scene-text">
                         <span className="scene-name">{scene.label}</span>
                         <span className="scene-about">{scene.about}</span>
@@ -514,6 +516,7 @@ export default function Dashboard() {
           </section>
         </div>
 
+        <PetsCard />
         <HistoryCard device={device.device} name={boardName} />
       </main>
 
