@@ -3,7 +3,7 @@ import { cleanSay, isFace, isSkin, type PetState } from "@/components/pet-data";
 import { aiConfigured, askPet, chatOf, USER_MESSAGE_MAX } from "@/lib/pet-ai";
 import { NextRequest } from "next/server";
 
-type DeviceReply = { online?: unknown; led?: unknown; uptime?: unknown; ip?: unknown; display?: unknown; scene?: unknown; textSupported?: unknown; weatherCity?: unknown; weather?: unknown; pet?: unknown };
+type DeviceReply = { online?: unknown; led?: unknown; uptime?: unknown; ip?: unknown; rssi?: unknown; display?: unknown; scene?: unknown; textSupported?: unknown; weatherCity?: unknown; weather?: unknown; pet?: unknown };
 type GeoResult = { name?: unknown; latitude?: unknown; longitude?: unknown; admin1?: unknown; country?: unknown };
 
 const plain = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -112,7 +112,7 @@ export async function GET(request: NextRequest) {
   request.headers.get("host");
   const config = getConfig(request.nextUrl.searchParams.get("device"));
   if (!config) return json({ configured: false, connected: false, devices: [], message: "Falta configurar las placas (ESP32_DEVICES) y el token del ESP32." });
-  const which = { devices: config.devices, device: config.device.id };
+  const which = { devices: config.devices, device: config.device.id, aiSupported: aiConfigured() };
 
   const response = await callDevice(config, "/api/status");
   if (!response?.ok) return json({ ...which, configured: true, connected: false, message: `${config.device.name} no está disponible. Revisá que esté conectada al Wi-Fi local.` });
@@ -128,6 +128,7 @@ export async function GET(request: NextRequest) {
     ...(typeof data.led === "boolean" ? { led: data.led } : {}),
     ...(typeof data.uptime === "number" ? { uptime: data.uptime } : {}),
     ...(typeof data.ip === "string" ? { ip: data.ip } : {}),
+    ...(typeof data.rssi === "number" ? { rssi: data.rssi } : {}),
     ...(typeof data.display === "string" ? { display: data.display } : {}),
     ...(typeof data.scene === "string" ? { scene: data.scene } : {}),
     ...(typeof data.weatherCity === "string" ? { weatherCity: data.weatherCity } : {}),
@@ -169,15 +170,18 @@ function readWeather(raw: unknown) {
 
 export async function POST(request: NextRequest) {
   const origin = request.headers.get("origin");
-  const requestUrl = new URL(request.url);
+  // Compare against the Host header the browser sent: behind `next start` on the
+  // Core Pi (HOSTNAME=0.0.0.0) request.url says 0.0.0.0, not core.local.
+  const host = request.headers.get("host");
   let sameOrigin = false;
-  if (origin) {
+  if (origin && host) {
     try {
       const originUrl = new URL(origin);
+      const requestUrl = new URL(`${originUrl.protocol}//${host}`);
       const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
       const sameHost = originUrl.hostname === requestUrl.hostname
         || (loopbackHosts.has(originUrl.hostname) && loopbackHosts.has(requestUrl.hostname));
-      sameOrigin = originUrl.protocol === requestUrl.protocol
+      sameOrigin = (originUrl.protocol === "http:" || originUrl.protocol === "https:")
         && originUrl.port === requestUrl.port
         && sameHost
         && originUrl.username === ""

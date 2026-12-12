@@ -1,5 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Self-contained server in .next/standalone (deployed to the Core Pi).
+  output: "standalone",
   /* config options here */
   experimental: {
     agentUpgrade: "security",

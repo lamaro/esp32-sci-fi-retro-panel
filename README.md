@@ -116,6 +116,14 @@ npm run dev -- --hostname 127.0.0.1
 
 Open http://localhost:3000. Wait for **Conectado** (the interface is in Spanish) and pick a mode.
 
+## 7. Run it on the Core (Raspberry Pi)
+
+The Core Pi (`ssh core`, Raspberry Pi OS Lite 64-bit, Node 22) keeps the panel on all day at **http://core.local:3000**, from any device on the Wi-Fi.
+
+- **Deploy:** `./scripts/deploy-core.sh` builds on the Mac (`output: "standalone"`) and copies the result to `~/panel`. Add `--env` to also copy `.env.local`. The systemd service is `panel`.
+- **Signal history:** `scripts/collector.mjs` asks every board for `/api/status` once a minute (timer `panel-collector`) and keeps 30 days in `~/panel-data/history.db` (SQLite, built into Node). The panel shows it under *Señal Wi-Fi*: average and worst signal, how often the board answered, and reboots, for 24 hours or 7 days. The collector is copied to `~/panel-tools/` by hand: `scp scripts/collector.mjs core:panel-tools/`.
+- **MQTT:** Mosquitto listens on `core.local:1883`, user and password only (`MQTT_USER`, `MQTT_PASSWORD` in `.env.local`). Nothing publishes yet; it is ready for the boards' firmware.
+
 ## Troubleshooting
 
 | Problem | What to check |
