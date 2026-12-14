@@ -292,6 +292,66 @@ export async function POST(request: NextRequest) {
     return json({ mode: { on, every }, started, message: on ? "Charla con IA prendida." : "Charla con IA apagada: viven solas en su placa." });
   }
 
+
+  if ("display" in body) {
+    const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "pet", "life", "random"] as const;
+    if (typeof body.display !== "string" || !modes.includes(body.display as (typeof modes)[number])) {
+      return json({ configured: false, connected: false, message: "Elegí un modo de pantalla válido." }, 400);
+    }
+    const text = "text" in body ? body.text : undefined;
+    const lines = body.display === "text" && typeof text === "string"
+      ? displayLines(text) : null;
+    if (body.display === "text" && !lines) {
+      return json({ message: "Escribí hasta 30 caracteres válidos." }, 400);
+    }
+    const cityQuery = (body.display === "weather" || body.display === "forecast") && "city" in body ? body.city : undefined;
+    let place: Awaited<ReturnType<typeof geocode>> = null;
+    if (cityQuery !== undefined) {
+      if (typeof cityQuery !== "string" || !cityQuery.trim() || cityQuery.length > 60) {
+        return json({ message: "Escribí el nombre de una ciudad." }, 400);
+      }
+      place = await geocode(cityQuery);
+      if (!place) return json({ message: `No encontramos "${cityQuery.trim()}". Probá con "Ciudad, país".` }, 404);
+    }
+    // Mascota a mano: personaje, cara y frase elegidos en el panel.
+    let pet: PetState | null = null;
+    if (body.display === "pet") {
+      const skin = "skin" in body ? body.skin : undefined;
+      const face = "face" in body ? body.face : undefined;
+      const say = "text" in body ? body.text : "";
+      if (!isSkin(skin) || !isFace(face) || typeof say !== "string") return json({ message: "Elegí un personaje y una cara." }, 400);
+      pet = { skin, face, say: cleanSay(say) };
+    }
+    const response = await callDevice(config, "/api/display", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: body.display, ...(lines ? { text: lines.join("\n") } : {}), ...(place ? { city: place.city } : {}),
+        ...(pet ? { skin: pet.skin, face: pet.face, text: pet.say } : {}),
+      }),
+    });
+    if (!response?.ok) return json({ configured: true, connected: false, message: "No se pudo enviar el modo a la pantalla." }, 502);
+    return json({
+      configured: true, connected: true, display: body.display,
+      ...(place ? { weatherCity: place.city.name } : {}),
+      ...(pet ? { pet } : {}),
+      message: place ? `${body.display === "forecast" ? "Pronóstico" : "Clima"} de ${place.label}.` : "Modo enviado a la pantalla.",
+    });
+  }
+
+  if (!("led" in body) || typeof body.led !== "boolean") {
+    return json({ configured: false, connected: false, message: "La instrucción debe incluir led: true o led: false." }, 400);
+  }
+
+  const response = await callDevice(config, "/api/led", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on: body.led }),
+  });
+  if (!response?.ok) return json({ configured: true, connected: false, message: "No se pudo enviar el comando al ESP32." }, 502);
+
+  const data = (await response.json().catch(() => null)) as DeviceReply | null;
+  return json({ configured: true, connected: true, led: typeof data?.led === "boolean" ? data.led : body.led, message: "Comando enviado." });
 }
 
 const TURNS = 8;          // frases por charla: cuatro cada una
