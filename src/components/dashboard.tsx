@@ -96,7 +96,6 @@ export default function Dashboard() {
   // null: el escenario sigue a la mascota que tiene la placa; si no, lo que se está editando.
   const [petDraft, setPetDraft] = useState<PetState | null>(null);
   const [talking, setTalking] = useState(false);
-  const [conversing, setConversing] = useState(false);
   const [chatDraft, setChatDraft] = useState("");
   const [pending, setPending] = useState<string | null>(null);   // lo que escribiste, mientras contesta
   const [chatError, setChatError] = useState<string | null>(null);
@@ -252,28 +251,6 @@ export default function Dashboard() {
     }
   }
 
-  // Las mascotas de dos placas charlan entre ellas (unos 20 segundos, una frase por vez).
-  async function converse() {
-    if (conversing || talking) return;
-    setConversing(true);
-    setChatError(null);
-    try {
-      const response = await fetch("/api/device", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "converse" }),
-      });
-      const result = (await response.json()) as { lines?: unknown[]; message?: string };
-      if (!response.ok || !result.lines?.length) throw new Error(result.message ?? "No pudieron charlar.");
-      setPetDraft(null);
-      void refresh();
-    } catch (error) {
-      setChatError(error instanceof Error ? error.message : "Error de conexión.");
-    } finally {
-      setConversing(false);
-    }
-  }
-
   const chat = device.chat ?? [];
   const petName = PET_NAMES[pet.skin];
   // El chat baja solo al último mensaje.
@@ -413,12 +390,7 @@ export default function Dashboard() {
                       <button className="primary" disabled={!online || talking || !chatDraft.trim()}>Enviar</button>
                     </form>
                     <div className="chat-foot">
-                      <button type="button" className="ghost" disabled={!online || talking || conversing} onClick={() => void talk()}>Que hable sola</button>
-                      {devices.length > 1 && (
-                        <button type="button" className="ghost" disabled={!online || talking || conversing} onClick={() => void converse()}>
-                          {conversing ? "Charlando…" : "Que charlen"}
-                        </button>
-                      )}
+                      <button type="button" className="ghost" disabled={!online || talking} onClick={() => void talk()}>Que hable sola</button>
                       {chatError
                         ? <span className="feedback error" role="status">{chatError}</span>
                         : <span className="help">Contesta según la hora, el clima y lo que vienen hablando.</span>}

@@ -1,7 +1,11 @@
 import { displayLines } from "@/components/display-text";
-import { cleanSay, isFace, isSkin, PET_NAMES, type PetSkin, type PetState } from "@/components/pet-data";
-import { aiConfigured, askPet, chatOf, pickTopic, reflect, USER_MESSAGE_MAX } from "@/lib/pet-ai";
-import { homeSkins, lastSeen, loadMemory, type PetMemory, memoryContext, relationLevel, remember, saveMemory, saveTalk, selfContext } from "@/lib/pet-memory";
+import { cleanSay, isFace, isSkin, PET_NAMES, screens, type PetSkin, type PetState } from "@/components/pet-data";
+import { aiConfigured, askPet, chatOf, petLine, planTalk, pushChat, reflect, tokensUsed, USER_MESSAGE_MAX, weatherLine } from "@/lib/pet-ai";
+import { isTalking, liveTalk, startLive, stopLive } from "@/lib/pet-live";
+import {
+  AI_EVERY, aiMode, homeSkins, lastSeen, lastTalkAt, loadMemory, type PetMemory, memoryContext, relationLevel, remember,
+  saveMemory, saveTalk, selfContext, setAiMode,
+} from "@/lib/pet-memory";
 import { NextRequest } from "next/server";
 
 type DeviceReply = { online?: unknown; led?: unknown; uptime?: unknown; ip?: unknown; rssi?: unknown; display?: unknown; scene?: unknown; textSupported?: unknown; weatherCity?: unknown; weather?: unknown; pet?: unknown };
@@ -242,86 +246,53 @@ export async function POST(request: NextRequest) {
     return json({ configured: true, connected: true, display: "pet", pet, chat, message: "Dijo algo nuevo." });
   }
 
-  // Dos mascotas charlan entre ellas, cada una en su placa: arranca una, contesta la otra, y así.
+  // Dos mascotas charlan entre ellas, cada una en su placa. La charla dura un par de minutos:
+  // corre en segundo plano y el panel la sigue en /api/pets.
+  // auto (el timer de la Pi): solo si la charla con IA está prendida y ya pasó el intervalo.
   if ("action" in body && body.action === "converse") {
     if (!aiConfigured()) return json({ message: "Falta GROQ_API_KEY en .env.local." }, 503);
-    if (conversing) return json({ message: "Ya están charlando." }, 409);
-    const onlyPet = "onlyPet" in body && body.onlyPet === true;
-    const turns = Math.min(6, Math.max(2, "turns" in body && typeof body.turns === "number" ? Math.round(body.turns) : 3));
-    conversing = true;
-    try {
-      return json(await converse(config.devices.map((d) => d.id), turns, onlyPet));
-    } catch (error) {
-      return json({ message: error instanceof Error ? error.message : "No pudieron charlar." }, 502);
-    } finally {
-      conversing = false;
+    if (isTalking()) return json({ message: "Ya están charlando." }, 409);
+    const auto = "auto" in body && body.auto === true;
+    if (auto) {
+      const mode = aiMode();
+      if (!mode.on) return json({ skipped: true, message: "La charla con IA está apagada: viven solas en su placa." });
+      const last = lastTalkAt();
+      if (last && Date.now() / 1000 - last < mode.every * 60 - 90) return json({ skipped: true, message: "Todavía no les toca charlar." });
     }
+    const onlyPet = auto || ("onlyPet" in body && body.onlyPet === true);
+    const turns = Math.min(10, Math.max(2, "turns" in body && typeof body.turns === "number" ? Math.round(body.turns) : TURNS));
+    const ids = config.devices.map((d) => d.id);
+    if ("wait" in body && body.wait === true) return json(await runConverse(ids, turns, onlyPet));
+    void runConverse(ids, turns, onlyPet);
+    return json({ started: true, message: "Empezaron a charlar." }, 202);
   }
 
-  if ("display" in body) {
-    const modes = ["status", "sunset", "colors", "animation", "text", "console", "hacker", "fatal", "weather", "forecast", "pet", "life", "random"] as const;
-    if (typeof body.display !== "string" || !modes.includes(body.display as (typeof modes)[number])) {
-      return json({ configured: false, connected: false, message: "Elegí un modo de pantalla válido." }, 400);
+  // El botón "Charla con IA": prende o apaga que las mascotas charlen solas con IA.
+  // Al prenderla, las dos placas pasan a la escena de la mascota y arrancan a charlar.
+  if ("action" in body && body.action === "pets-ai") {
+    const before = aiMode();
+    const on = "on" in body && typeof body.on === "boolean" ? body.on : before.on;
+    const every = "every" in body && AI_EVERY.includes(body.every as (typeof AI_EVERY)[number]) ? body.every as number : before.every;
+    if (on && !aiConfigured()) return json({ message: "Falta GROQ_API_KEY en .env.local." }, 503);
+    setAiMode({ on, every });
+    let started = false;
+    if (on && !before.on) {
+      await Promise.all(config.devices.map(async (d) => {
+        const c = getConfig(d.id);
+        if (c) await callDevice(c, "/api/display", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "life" }) });
+      }));
+      if (!isTalking()) { void runConverse(config.devices.map((d) => d.id), TURNS, true); started = true; }
     }
-    const text = "text" in body ? body.text : undefined;
-    const lines = body.display === "text" && typeof text === "string"
-      ? displayLines(text) : null;
-    if (body.display === "text" && !lines) {
-      return json({ message: "Escribí hasta 30 caracteres válidos." }, 400);
-    }
-    const cityQuery = (body.display === "weather" || body.display === "forecast") && "city" in body ? body.city : undefined;
-    let place: Awaited<ReturnType<typeof geocode>> = null;
-    if (cityQuery !== undefined) {
-      if (typeof cityQuery !== "string" || !cityQuery.trim() || cityQuery.length > 60) {
-        return json({ message: "Escribí el nombre de una ciudad." }, 400);
-      }
-      place = await geocode(cityQuery);
-      if (!place) return json({ message: `No encontramos "${cityQuery.trim()}". Probá con "Ciudad, país".` }, 404);
-    }
-    // Mascota a mano: personaje, cara y frase elegidos en el panel.
-    let pet: PetState | null = null;
-    if (body.display === "pet") {
-      const skin = "skin" in body ? body.skin : undefined;
-      const face = "face" in body ? body.face : undefined;
-      const say = "text" in body ? body.text : "";
-      if (!isSkin(skin) || !isFace(face) || typeof say !== "string") return json({ message: "Elegí un personaje y una cara." }, 400);
-      pet = { skin, face, say: cleanSay(say) };
-    }
-    const response = await callDevice(config, "/api/display", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mode: body.display, ...(lines ? { text: lines.join("\n") } : {}), ...(place ? { city: place.city } : {}),
-        ...(pet ? { skin: pet.skin, face: pet.face, text: pet.say } : {}),
-      }),
-    });
-    if (!response?.ok) return json({ configured: true, connected: false, message: "No se pudo enviar el modo a la pantalla." }, 502);
-    return json({
-      configured: true, connected: true, display: body.display,
-      ...(place ? { weatherCity: place.city.name } : {}),
-      ...(pet ? { pet } : {}),
-      message: place ? `${body.display === "forecast" ? "Pronóstico" : "Clima"} de ${place.label}.` : "Modo enviado a la pantalla.",
-    });
+    if (!on) stopLive();
+    return json({ mode: { on, every }, started, message: on ? "Charla con IA prendida." : "Charla con IA apagada: viven solas en su placa." });
   }
 
-  if (!("led" in body) || typeof body.led !== "boolean") {
-    return json({ configured: false, connected: false, message: "La instrucción debe incluir led: true o led: false." }, 400);
-  }
-
-  const response = await callDevice(config, "/api/led", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ on: body.led }),
-  });
-  if (!response?.ok) return json({ configured: true, connected: false, message: "No se pudo enviar el comando al ESP32." }, 502);
-
-  const data = (await response.json().catch(() => null)) as DeviceReply | null;
-  return json({ configured: true, connected: true, led: typeof data?.led === "boolean" ? data.led : body.led, message: "Comando enviado." });
 }
 
-let conversing = false;
-const READ_MS = 7000;   // cuánto se deja cada frase en pantalla antes de que conteste la otra
+const TURNS = 8;          // frases por charla: cuatro cada una
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// Cuánto queda cada pantalla: lo justo para leerla tranquilo.
+const readMs = (text: string) => 2200 + text.length * 75;
 
 // La memoria vive en la placa (pet.json) y el Núcleo guarda una copia.
 // Si el Núcleo no la tiene (base nueva), la trae de la placa.
@@ -339,7 +310,10 @@ async function memoryOf(config: Config, skin: PetSkin): Promise<PetMemory> {
 }
 
 // Copia la memoria a la placa; si no entra (4 KB), manda menos recuerdos.
-async function sendMemory(config: Config, memory: PetMemory) {
+async function sendMemory(config: Config, full: PetMemory) {
+  // La lista de temas recientes solo la usa el Núcleo: no viaja a la placa.
+  const { recent: _recent, ...memory } = full;
+  void _recent;
   let body = JSON.stringify(memory);
   for (let keep = 6; body.length > 3800 && keep >= 0; keep -= 2) {
     const friends = Object.fromEntries(Object.entries(memory.friends).map(([id, f]) => [id, { ...f, facts: f.facts.slice(-keep) }]));
@@ -370,14 +344,34 @@ async function show(talker: Talker, pet: PetState) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ mode: "pet", skin: pet.skin, face: pet.face, text: pet.say }),
   });
-  if (!response?.ok) throw new Error(`${talker.config.device.name} no recibió la frase.`);
+  if (!response?.ok) console.error(`${talker.config.device.name} no recibió la frase.`);
+  return Boolean(response?.ok);
 }
 
 const ago = (seconds: number) => seconds < 3600 ? `${Math.max(1, Math.round(seconds / 60))} minutos` : seconds < 86400 ? `${Math.round(seconds / 3600)} horas` : `${Math.round(seconds / 86400)} días`;
 
+async function runConverse(ids: string[], turns: number, onlyPet: boolean) {
+  const live = startLive([]);
+  const spent = tokensUsed();
+  try {
+    const result = await converse(ids, turns, onlyPet);
+    console.log(`converse: ${result.message} (${tokensUsed() - spent} tokens de Groq)`);
+    if (!result.lines.length) live.error = result.message;
+    return result;
+  } catch (error) {
+    console.error("converse", error);
+    live.error = error instanceof Error ? error.message : "No pudieron charlar.";
+    return { lines: [], message: live.error };
+  } finally {
+    live.running = false;
+    live.endedAt = Date.now();
+  }
+}
+
 async function converse(ids: string[], turns: number, onlyPet: boolean) {
+  const live = liveTalk()!;
   const found = await Promise.all(ids.map((id) => readTalker(id, onlyPet)));
-  const talkers = found.filter((t): t is Talker => t !== null).sort(() => Math.random() - 0.5).slice(0, 2);
+  const talkers = found.filter((t): t is Talker => t !== null).slice(0, 2);
   const homes = homeSkins();
 
   // Si la otra placa está apagada, su mascota duerme: a veces la que está sola la extraña.
@@ -397,6 +391,7 @@ async function converse(ids: string[], turns: number, onlyPet: boolean) {
         deviceId: me.config.device.id, boardName: me.config.device.name, skin: me.skin, weather: me.weather, city: me.city, memory: note,
       });
       await show(me, pet);
+      live.lines.push({ device: me.config.device.id, name: PET_NAMES[me.skin], skin: me.skin, face: pet.face, text: pet.say });
       return { lines: [{ device: me.config.device.id, board: me.config.device.name, pet }], message: `${PET_NAMES[me.skin]} está sola: ${name} duerme.` };
     }
   }
@@ -406,49 +401,75 @@ async function converse(ids: string[], turns: number, onlyPet: boolean) {
 
   // Dos personajes iguales se llamarían igual: la segunda placa usa otro.
   if (talkers[1].skin === talkers[0].skin) talkers[1].skin = talkers[0].skin === "human" ? "alien" : "human";
+  live.names = talkers.map((t) => PET_NAMES[t.skin]);
   const memories = await Promise.all(talkers.map((t) => memoryOf(t.config, t.skin)));
+  const contexts = talkers.map((t, i) => memoryContext(memories[i], talkers[1 - i].config.device.id, PET_NAMES[talkers[1 - i].skin]));
 
+  // Primero el director decide de qué hablan y qué piensa cada una.
+  const pending = talkers.map((t, i) => memories[i].friends[talkers[1 - i].config.device.id])
+    .filter((f) => f?.pending).sort((x, y) => (y!.lastAt ?? "").localeCompare(x!.lastAt ?? ""))[0]?.pending;
+  const avoid = [...new Set([...(memories[0].recent ?? []), ...(memories[1].recent ?? [])])].slice(-8);
+  const plan = await planTalk({ a: { skin: talkers[0].skin, memory: contexts[0] }, b: { skin: talkers[1].skin, memory: contexts[1] }, avoid, pending });
+  live.topic = plan.topic;
+  if (plan.first === talkers[1].skin) { talkers.reverse(); memories.reverse(); contexts.reverse(); }
+
+  // Cada una dice lo suyo en una o dos oraciones, que la placa muestra de a una pantalla.
+  // Mientras una habla, la otra ya está pensando qué contestar.
+  const transcript: { skin: PetSkin; text: string; face: PetState["face"] }[] = [];
   const lines: Line[] = [];
-  let heard: { text: string; face: PetState["face"] } | undefined;
-  let shownAt = 0;
-  const topic = pickTopic();
-  for (let i = 0; i < turns; i++) {
-    const meI = i % 2;
-    const me = talkers[meI];
-    const other = talkers[1 - meI];
-    const { pet } = await askPet({
-      deviceId: me.config.device.id, boardName: me.config.device.name, skin: me.skin, weather: me.weather, city: me.city,
-      friend: { skin: other.skin, board: other.config.device.name, heard, topic },
-      memory: memoryContext(memories[meI], other.config.device.id, PET_NAMES[other.skin]),
-    });
-    if (i > 0) await sleep(Math.max(0, shownAt + READ_MS - Date.now()));
-    await show(me, pet);
-    shownAt = Date.now();
-    lines.push({ device: me.config.device.id, board: me.config.device.name, pet });
-    heard = { text: pet.say, face: pet.face };
+  const ask = (i: number) => {
+    const me = talkers[i % 2], other = talkers[1 - (i % 2)];
+    return petLine({
+      skin: me.skin, friendSkin: other.skin, plan, memory: contexts[i % 2], transcript: [...transcript],
+      turn: i, turns, weatherNote: weatherLine(me.weather, me.city),
+    }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+  };
+  let next = ask(0);
+  for (let i = 0; i < turns && !live.stop; i++) {
+    const said = await next;
+    if (said instanceof Error) {
+      if (i === 0) throw said;
+      console.error("petLine", said);
+      break;
+    }
+    const me = talkers[i % 2], other = talkers[1 - (i % 2)];
+    transcript.push({ skin: me.skin, text: said.say, face: said.face });
+    if (i + 1 < turns) next = ask(i + 1);
+    const at = new Date().toISOString();
+    live.lines.push({ device: me.config.device.id, name: PET_NAMES[me.skin], skin: me.skin, face: said.face, text: said.say });
+    pushChat(me.config.device.id, [{ from: "pet", text: said.say, face: said.face, skin: me.skin, at }]);
+    pushChat(other.config.device.id, [{ from: "friend", text: said.say, face: said.face, skin: me.skin, board: me.config.device.name, at }]);
+    const parts = screens(said.say);
+    for (const part of parts) {
+      const pet = { skin: me.skin, face: said.face, say: part };
+      await show(me, pet);
+      await sleep(readMs(part));
+    }
+    lines.push({ device: me.config.device.id, board: me.config.device.name, pet: { skin: me.skin, face: said.face, say: said.say } });
   }
+  if (lines.length < 2) return { lines, topic: plan.topic, message: "La charla se cortó antes de empezar." };
 
   // Cada una piensa cómo le fue, y eso queda en su memoria.
-  const transcript = lines.map((l) => `${PET_NAMES[l.pet.skin]}: ${l.pet.say}`).join("\n");
+  const text = lines.map((l) => `${PET_NAMES[l.pet.skin]}: ${l.pet.say}`).join("\n");
   const feelings = await Promise.all(talkers.map(async (me, meI) => {
     const other = talkers[1 - meI];
     const otherId = other.config.device.id;
     const before = memories[meI].friends[otherId];
     try {
       const r = await reflect({
-        skin: me.skin, friendSkin: other.skin, transcript,
+        skin: me.skin, friendSkin: other.skin, transcript: text, topic: plan.topic,
         known: before?.facts ?? [], level: relationLevel(before),
       });
-      const after = remember(memories[meI], otherId, { name: PET_NAMES[other.skin], skin: other.skin, board: other.config.device.name }, r);
+      const after = remember(memories[meI], otherId, { name: PET_NAMES[other.skin], skin: other.skin, board: other.config.device.name }, { ...r, topic: plan.topic });
       saveMemory(me.config.device.id, after);
       await sendMemory(me.config, after);
-      return { device: me.config.device.id, delta: r.delta, mood: r.mood, level: relationLevel(after.friends[otherId]) };
+      return { device: me.config.device.id, delta: r.delta, mood: r.mood, thought: r.thought, level: relationLevel(after.friends[otherId]) };
     } catch (error) {
       console.error("reflect", error);
-      return { device: me.config.device.id, delta: 0, mood: memories[meI].mood, level: relationLevel(before) };
+      return { device: me.config.device.id, delta: 0, mood: memories[meI].mood, thought: "", level: relationLevel(before) };
     }
   }));
   saveTalk(talkers[0].config.device.id, talkers[1].config.device.id,
-    lines.map((l) => ({ device: l.device, name: PET_NAMES[l.pet.skin], text: l.pet.say, face: l.pet.face })));
-  return { lines, feelings, message: `${PET_NAMES[talkers[0].skin]} y ${PET_NAMES[talkers[1].skin]} charlaron.` };
+    lines.map((l) => ({ device: l.device, name: PET_NAMES[l.pet.skin], text: l.pet.say, face: l.pet.face })), plan.topic);
+  return { lines, feelings, topic: plan.topic, message: `${PET_NAMES[talkers[0].skin]} y ${PET_NAMES[talkers[1].skin]} charlaron sobre ${plan.topic}.` };
 }

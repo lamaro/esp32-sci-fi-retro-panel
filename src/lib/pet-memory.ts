@@ -17,6 +17,7 @@ export type FriendMemory = {
   facts: string[];       // lo que aprendió del otro, lo más nuevo al final
   last: string;          // resumen de la última charla, desde su punto de vista
   lastAt: string | null; // ISO
+  pending?: string;      // una discusión que quedó sin resolver con el amigo
 };
 
 export type PetMemory = {
@@ -26,7 +27,12 @@ export type PetMemory = {
   board: string;
   mood: string;          // una palabra: contento, aburrido, ofendido...
   friends: Record<string, FriendMemory>;   // por id de placa
+  thoughts?: string[];   // conclusiones propias que sacó de las charlas, lo más nuevo al final
+  recent?: string[];     // de qué hablaron las últimas veces, para no repetir
 };
+
+export const THOUGHTS_MAX = 4;
+export const RECENT_MAX = 8;
 
 // ESP32_PETS="Consola=alien,Prototipo=human": qué mascota vive en cada placa.
 export function homeSkins(): Record<string, PetSkin> {
@@ -60,7 +66,9 @@ function open() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS pet_memory (device TEXT PRIMARY KEY, json TEXT NOT NULL, updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pet_talks (ts INTEGER NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, lines TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pet_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
+  try { db.exec("ALTER TABLE pet_talks ADD COLUMN topic TEXT"); } catch { /* ya existe */ }
   return db;
 }
 
@@ -96,16 +104,46 @@ export function allMemories(): Record<string, PetMemory> {
 
 export type TalkLine = { device: string; name: string; text: string; face: string };
 
-export function saveTalk(a: string, b: string, lines: TalkLine[]) {
-  open().prepare("INSERT INTO pet_talks (ts, a, b, lines) VALUES (?, ?, ?, ?)").run(Math.floor(Date.now() / 1000), a, b, JSON.stringify(lines));
+export function saveTalk(a: string, b: string, lines: TalkLine[], topic = "") {
+  open().prepare("INSERT INTO pet_talks (ts, a, b, lines, topic) VALUES (?, ?, ?, ?, ?)").run(Math.floor(Date.now() / 1000), a, b, JSON.stringify(lines), topic);
 }
 
-export function recentTalks(limit = 5): { ts: number; lines: TalkLine[] }[] {
+export function recentTalks(limit = 5): { ts: number; topic: string; lines: TalkLine[] }[] {
   try {
-    const rows = open().prepare("SELECT ts, lines FROM pet_talks ORDER BY ts DESC LIMIT ?").all(limit) as { ts: number; lines: string }[];
-    return rows.map((r) => ({ ts: r.ts, lines: JSON.parse(r.lines) as TalkLine[] }));
+    const rows = open().prepare("SELECT ts, topic, lines FROM pet_talks ORDER BY ts DESC LIMIT ?").all(limit) as { ts: number; topic: string | null; lines: string }[];
+    return rows.map((r) => ({ ts: r.ts, topic: r.topic ?? "", lines: JSON.parse(r.lines) as TalkLine[] }));
   } catch {
     return [];
+  }
+}
+
+// El modo "charla con IA": si está prendido, las mascotas charlan solas cada tantos minutos.
+export type AiMode = { on: boolean; every: number };
+// Cada charla gasta unos 13 mil tokens de Groq: con el plan gratis, cada hora es lo razonable.
+export const AI_EVERY = [30, 60, 120] as const;
+
+export function aiMode(): AiMode {
+  try {
+    const row = open().prepare("SELECT value FROM pet_settings WHERE key = 'ai'").get() as { value: string } | undefined;
+    const saved = row ? (JSON.parse(row.value) as Partial<AiMode>) : {};
+    const every = AI_EVERY.includes(saved.every as (typeof AI_EVERY)[number]) ? saved.every! : 60;
+    return { on: saved.on === true, every };
+  } catch {
+    return { on: false, every: 60 };
+  }
+}
+
+export function setAiMode(mode: AiMode) {
+  open().prepare("INSERT INTO pet_settings (key, value) VALUES ('ai', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(JSON.stringify(mode));
+}
+
+export function lastTalkAt(): number | null {
+  try {
+    const row = open().prepare("SELECT MAX(ts) AS ts FROM pet_talks").get() as { ts: number | null } | undefined;
+    return row?.ts ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -120,16 +158,19 @@ export function lastSeen(device: string): number | null {
 }
 
 // Lo que la mascota tiene presente al hablar con un amigo, en una línea para el prompt.
+// Pocos datos y los más nuevos: si recibe todo, termina hablando siempre de lo mismo.
 export function memoryContext(memory: PetMemory, friendId: string, friendName: string) {
   const friend = memory.friends[friendId];
   const parts = [`Tu ánimo: ${memory.mood}.`];
   if (!friend || friend.talks === 0) {
-    parts.push(`Todavía no conocés a ${friendName}: es la primera vez que hablan, presentate y preguntale algo.`);
+    parts.push(`Todavía no conocés a ${friendName}: es la primera vez que hablan.`);
   } else {
     parts.push(`Con ${friendName} ${relationLevel(friend)} (afinidad ${friend.affinity} de -100 a 100, ${friend.talks} charlas).`);
-    if (friend.facts.length) parts.push(`Lo que sabés de ${friendName}: ${friend.facts.join("; ")}.`);
+    if (friend.facts.length) parts.push(`Algo que sabés de ${friendName} (usalo solo si viene al caso): ${friend.facts.slice(-3).join("; ")}.`);
     if (friend.last) parts.push(`La última vez (${since(friend.lastAt)}): ${friend.last}`);
+    if (friend.pending) parts.push(`Les quedó una discusión pendiente: ${friend.pending}`);
   }
+  if (memory.thoughts?.length) parts.push(`Cosas que pensás vos: ${memory.thoughts.slice(-3).join("; ")}.`);
   return parts.join(" ");
 }
 
@@ -148,27 +189,46 @@ function since(iso: string | null) {
   return hours < 24 ? `hace ${hours} h` : `hace ${Math.round(hours / 24)} días`;
 }
 
+// Dos frases dicen lo mismo si comparten la mayoría de las palabras con contenido.
+const words = (text: string) => new Set(text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .split(/[^a-z0-9]+/).filter((w) => w.length > 3));
+export function similar(a: string, b: string) {
+  const x = words(a), y = words(b);
+  if (!x.size || !y.size) return a.trim().toLowerCase() === b.trim().toLowerCase();
+  let common = 0;
+  for (const w of x) if (y.has(w)) common++;
+  return common / Math.min(x.size, y.size) >= 0.5;
+}
+
+// Agrega sin repetir: si ya había algo parecido, queda la versión nueva al final.
+function addUnique(list: string[], items: string[], max: number) {
+  let out = [...list];
+  for (const item of items) out = [...out.filter((old) => !similar(old, item)), item];
+  // Limpia también repeticiones viejas.
+  out = out.filter((item, i) => !out.slice(i + 1).some((later) => similar(item, later)));
+  return out.slice(-max);
+}
+
 // Suma lo que la mascota pensó después de la charla a su memoria del amigo.
 export function remember(memory: PetMemory, friendId: string, friend: { name: string; skin: PetSkin; board: string },
-  r: { delta: number; facts: string[]; mood: string; summary: string }): PetMemory {
+  r: { delta: number; facts: string[]; mood: string; summary: string; thought?: string; pending?: string; topic?: string }): PetMemory {
   const old = memory.friends[friendId];
   const known = old && old.skin === friend.skin ? old : null;
-  const facts = [...(known?.facts ?? [])];
-  for (const fact of r.facts) {
-    if (!facts.some((f) => f.toLowerCase() === fact.toLowerCase())) facts.push(fact);
-  }
   return {
     ...memory,
     mood: r.mood || memory.mood,
+    thoughts: addUnique(memory.thoughts ?? [], r.thought ? [r.thought] : [], THOUGHTS_MAX),
+    recent: [...(memory.recent ?? []), ...(r.topic ? [r.topic] : [])].slice(-RECENT_MAX),
     friends: {
       ...memory.friends,
       [friendId]: {
         ...friend,
         affinity: Math.max(-AFFINITY_MAX, Math.min(AFFINITY_MAX, (known?.affinity ?? 0) + r.delta)),
         talks: (known?.talks ?? 0) + 1,
-        facts: facts.slice(-FACTS_MAX),
+        facts: addUnique(known?.facts ?? [], r.facts, FACTS_MAX),
         last: r.summary || known?.last || "",
         lastAt: new Date().toISOString(),
+        pending: r.pending || undefined,
       },
     },
   };

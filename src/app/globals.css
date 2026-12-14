@@ -204,6 +204,17 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* Mascotas: quién vive en cada placa y cómo se llevan */
 .pets { display: grid; gap: 16px; margin-bottom: 24px; padding: 24px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .pets .eyebrow { margin: 0; }
+.pets-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.pets-ai { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pets > .help { margin-top: -8px; }
+.pets-topic { color: var(--text); }
+.pets-talk li { line-height: 1.5; }
+.pets-typing { display: flex; gap: 4px; padding: 6px 0; }
+.pets-typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); animation: typing 1s ease-in-out infinite; }
+.pets-typing span:nth-child(2) { animation-delay: .15s; }
+.pets-typing span:nth-child(3) { animation-delay: .3s; }
+.pet-pending { display: grid; gap: 4px; margin: 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--text); font-size: 13px; line-height: 1.45; }
+.pet-pending span { color: var(--text-muted); font-size: 12px; }
 .pets-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px) minmax(0, 1fr); gap: 24px; align-items: start; }
 .pet-col { display: grid; gap: 6px; }
 .pet-col p { margin: 0; }
@@ -249,7 +260,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .history-legend i { display: inline-block; width: 10px; height: 4px; border-radius: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .screen[data-animate] .preview-orb, .screen[data-animate] .preview-fatal, .msg.typing span { animation: none; }
+  .screen[data-animate] .preview-orb, .screen[data-animate] .preview-fatal, .msg.typing span, .pets-typing span { animation: none; }
   * { transition: none !important; }
 }
 

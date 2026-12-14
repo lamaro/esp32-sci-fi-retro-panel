@@ -28,9 +28,13 @@ export const isFace = (value: unknown): value is PetFace => PET_FACES.includes(v
 export const isSkin = (value: unknown): value is PetSkin => PET_SKINS.includes(value as PetSkin);
 
 // La placa no tiene tildes ni eñes: las cambia sola. Lo demás que no sea ASCII se quita.
-export function cleanSay(raw: string) {
-  const text = raw.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[¿¡]/g, "")
+export function cleanText(raw: string) {
+  return raw.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[¿¡]/g, "")
     .replace(/[^\x20-\x7e]/g, "").replace(/\s+/g, " ").trim();
+}
+
+export function cleanSay(raw: string) {
+  const text = cleanText(raw);
   if (text.length <= PET_SAY_MAX) return text;
   // Si es más larga, se corta en la última palabra que entra, no en el medio de una.
   const cut = text.slice(0, PET_SAY_MAX + 1).lastIndexOf(" ");
@@ -39,6 +43,23 @@ export function cleanSay(raw: string) {
 
 // Hasta dos renglones de 20 letras, como wrap_say() en la placa.
 export function wrapSay(say: string) {
+  return wrapAll(say).slice(0, 2);
+}
+
+// Una frase larga, partida en pantallas que entran enteras (dos renglones de 20 letras cada una).
+export function screens(text: string) {
+  const out: string[] = [];
+  let cur = "";
+  for (const word of cleanText(text).split(" ").filter(Boolean)) {
+    const next = cur ? `${cur} ${word}` : word;
+    if (!cur || wrapAll(next).length <= 2) cur = next;
+    else { out.push(cur); cur = word; }
+  }
+  if (cur) out.push(cur);
+  return out.map((s) => cleanSay(s));
+}
+
+function wrapAll(say: string) {
   const lines: string[] = [];
   let cur = "";
   for (let word of say.split(" ").filter(Boolean)) {
@@ -51,7 +72,7 @@ export function wrapSay(say: string) {
     else { lines.push(cur); cur = word; }
   }
   if (cur) lines.push(cur);
-  return lines.slice(0, 2);
+  return lines;
 }
 
 type Sprite = {

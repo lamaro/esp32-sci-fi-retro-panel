@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
 
 import { PET_NAMES } from "@/components/pet-data";
-import { allMemories, homeSkins, lastSeen, recentTalks, relationLevel } from "@/lib/pet-memory";
+import { liveTalk } from "@/lib/pet-live";
+import { aiMode, allMemories, homeSkins, lastSeen, lastTalkAt, recentTalks, relationLevel } from "@/lib/pet-memory";
 
 // Las mascotas de cada placa: quiénes son, cómo están, qué saben de las otras y sus últimas charlas.
 export async function GET(request: NextRequest) {
@@ -21,11 +22,22 @@ export async function GET(request: NextRequest) {
       awake: seen !== null && now - seen < 300,
       lastSeen: seen,
       mood: memory?.mood ?? null,
+      thoughts: memory?.thoughts ?? [],
       friends: Object.entries(memory?.friends ?? {}).map(([id, f]) => ({
         device: id, name: f.name, affinity: f.affinity, talks: f.talks, level: relationLevel(f),
-        facts: f.facts, last: f.last, lastAt: f.lastAt,
+        facts: f.facts, last: f.last, lastAt: f.lastAt, pending: f.pending ?? "",
       })),
     };
   });
-  return Response.json({ pets, talks: recentTalks(3) }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+  const mode = aiMode();
+  const last = lastTalkAt();
+  const live = liveTalk();
+  return Response.json({
+    pets, talks: recentTalks(3),
+    ai: { ...mode, configured: Boolean(process.env.GROQ_API_KEY?.trim()), nextAt: mode.on ? Math.max((last ?? now) + mode.every * 60, now + 60) : null },
+    // La charla en curso, o la que terminó hace menos de un minuto (para ver si falló).
+    live: live && (live.running || (live.endedAt && Date.now() - live.endedAt < 60000))
+      ? { running: live.running, topic: live.topic, names: live.names, lines: live.lines, error: live.error, stopping: live.stop }
+      : null,
+  }, { headers: { "Cache-Control": "no-store, max-age=0" } });
 }
