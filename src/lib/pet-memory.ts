@@ -67,6 +67,7 @@ function open() {
     CREATE TABLE IF NOT EXISTS pet_memory (device TEXT PRIMARY KEY, json TEXT NOT NULL, updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pet_talks (ts INTEGER NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, lines TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS pet_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pet_usage (ts INTEGER NOT NULL, tokens INTEGER NOT NULL);
   `);
   try { db.exec("ALTER TABLE pet_talks ADD COLUMN topic TEXT"); } catch { /* ya existe */ }
   return db;
@@ -136,6 +137,35 @@ export function aiMode(): AiMode {
 export function setAiMode(mode: AiMode) {
   open().prepare("INSERT INTO pet_settings (key, value) VALUES ('ai', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .run(JSON.stringify(mode));
+}
+
+// Cupo diario de Groq para las charlas entre mascotas (plan gratis: 200 mil tokens por día
+// con openai/gpt-oss-120b). Se cuenta en las últimas 24 horas, que es lo más prudente.
+export const DAILY_TOKENS = Number(process.env.GROQ_DAILY_TOKENS) || 200000;
+export const TALK_TOKENS = 15000;   // lo que gasta una charla, con un poco de margen
+const DAY = 86400;
+
+export function saveUsage(tokens: number) {
+  if (tokens > 0) open().prepare("INSERT INTO pet_usage (ts, tokens) VALUES (?, ?)").run(Math.floor(Date.now() / 1000), tokens);
+}
+
+// Cuánto se gastó en las últimas 24 h y, si no alcanza para otra charla, cuándo vuelve a alcanzar.
+export function usage() {
+  const now = Math.floor(Date.now() / 1000);
+  let rows: { ts: number; tokens: number }[] = [];
+  try {
+    rows = open().prepare("SELECT ts, tokens FROM pet_usage WHERE ts > ? ORDER BY ts").all(now - DAY) as typeof rows;
+  } catch { /* sin datos */ }
+  const used = rows.reduce((sum, r) => sum + r.tokens, 0);
+  let freeAt: number | null = null;
+  if (used + TALK_TOKENS > DAILY_TOKENS) {
+    let left = used;
+    for (const r of rows) {
+      left -= r.tokens;
+      if (left + TALK_TOKENS <= DAILY_TOKENS) { freeAt = r.ts + DAY; break; }
+    }
+  }
+  return { used, limit: DAILY_TOKENS, perTalk: TALK_TOKENS, enough: freeAt === null, freeAt };
 }
 
 export function lastTalkAt(): number | null {

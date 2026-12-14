@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 
 import { PET_NAMES } from "@/components/pet-data";
 import { liveTalk } from "@/lib/pet-live";
-import { aiMode, allMemories, homeSkins, lastSeen, lastTalkAt, recentTalks, relationLevel } from "@/lib/pet-memory";
+import { aiMode, allMemories, usage, homeSkins, lastSeen, lastTalkAt, recentTalks, relationLevel } from "@/lib/pet-memory";
 
 // Las mascotas de cada placa: quiénes son, cómo están, qué saben de las otras y sus últimas charlas.
 export async function GET(request: NextRequest) {
@@ -33,11 +33,21 @@ export async function GET(request: NextRequest) {
   const last = lastTalkAt();
   const live = liveTalk();
   return Response.json({
-    pets, talks: recentTalks(3),
-    ai: { ...mode, configured: Boolean(process.env.GROQ_API_KEY?.trim()), nextAt: mode.on ? Math.max((last ?? now) + mode.every * 60, now + 60) : null },
+    pets, talks: recentTalks(3), usage: usage(),
+    ai: { ...mode, configured: Boolean(process.env.GROQ_API_KEY?.trim()), nextAt: mode.on ? nextTalk(Math.max((last ?? now) + mode.every * 60, now + 60)) : null },
     // La charla en curso, o la que terminó hace menos de un minuto (para ver si falló).
     live: live && (live.running || (live.endedAt && Date.now() - live.endedAt < 60000))
       ? { running: live.running, topic: live.topic, names: live.names, lines: live.lines, error: live.error, stopping: live.stop }
       : null,
   }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+}
+
+// El timer de la Pi solo las pone a charlar de 9 a 23 (hora de Argentina, UTC−3):
+// si la próxima cae de noche, pasa a las 9 de la mañana.
+function nextTalk(at: number) {
+  const local = at - 3 * 3600;
+  const hour = Math.floor((local % 86400) / 3600);
+  if (hour >= 9 && hour < 23) return at;
+  const day = Math.floor(local / 86400) + (hour >= 23 ? 1 : 0);
+  return day * 86400 + 9 * 3600 + 3 * 3600;
 }

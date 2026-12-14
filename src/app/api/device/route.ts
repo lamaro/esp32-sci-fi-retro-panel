@@ -4,7 +4,7 @@ import { aiConfigured, askPet, chatOf, petLine, planTalk, pushChat, reflect, tok
 import { isTalking, liveTalk, startLive, stopLive } from "@/lib/pet-live";
 import {
   AI_EVERY, aiMode, homeSkins, lastSeen, lastTalkAt, loadMemory, type PetMemory, memoryContext, relationLevel, remember,
-  saveMemory, saveTalk, selfContext, setAiMode,
+  saveMemory, saveTalk, saveUsage, selfContext, setAiMode, usage,
 } from "@/lib/pet-memory";
 import { NextRequest } from "next/server";
 
@@ -259,6 +259,11 @@ export async function POST(request: NextRequest) {
       const last = lastTalkAt();
       if (last && Date.now() / 1000 - last < mode.every * 60 - 90) return json({ skipped: true, message: "Todavía no les toca charlar." });
     }
+    const quota = usage();
+    if (!quota.enough) {
+      const at = quota.freeAt ? new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(quota.freeAt * 1000)) : "";
+      return json({ skipped: true, message: `Se está por terminar el cupo diario de Groq${at ? `: vuelven a charlar cerca de las ${at}` : ""}.` }, auto ? 200 : 429);
+    }
     const onlyPet = auto || ("onlyPet" in body && body.onlyPet === true);
     const turns = Math.min(10, Math.max(2, "turns" in body && typeof body.turns === "number" ? Math.round(body.turns) : TURNS));
     const ids = config.devices.map((d) => d.id);
@@ -281,7 +286,7 @@ export async function POST(request: NextRequest) {
         const c = getConfig(d.id);
         if (c) await callDevice(c, "/api/display", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "life" }) });
       }));
-      if (!isTalking()) { void runConverse(config.devices.map((d) => d.id), TURNS, true); started = true; }
+      if (!isTalking() && usage().enough) { void runConverse(config.devices.map((d) => d.id), TURNS, true); started = true; }
     }
     if (!on) stopLive();
     return json({ mode: { on, every }, started, message: on ? "Charla con IA prendida." : "Charla con IA apagada: viven solas en su placa." });
@@ -363,6 +368,7 @@ async function runConverse(ids: string[], turns: number, onlyPet: boolean) {
     live.error = error instanceof Error ? error.message : "No pudieron charlar.";
     return { lines: [], message: live.error };
   } finally {
+    saveUsage(tokensUsed() - spent);
     live.running = false;
     live.endedAt = Date.now();
   }

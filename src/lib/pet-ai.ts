@@ -146,9 +146,10 @@ export async function askPet({ deviceId, boardName, skin, weather, city, message
 
 type Message = { role: string; content: string };
 
-// Tokens gastados en Groq desde que arrancó el servidor (el plan gratis tiene tope por minuto y por día).
-const tokens = (globalThis as typeof globalThis & { __groqTokens?: { used: number } }).__groqTokens ??= { used: 0 };
-export const tokensUsed = () => tokens.used;
+// Tokens gastados en Groq desde que arrancó el servidor, por modelo: cada modelo tiene su propio
+// tope por minuto y por día en el plan gratis, y las charlas entre mascotas usan PET_MODEL.
+const tokens = (globalThis as typeof globalThis & { __groqTokens?: Record<string, number> }).__groqTokens ??= {};
+export const tokensUsed = (model = PET_MODEL) => tokens[model] ?? 0;
 
 // Pide un JSON a Groq. A veces el modelo arma un JSON inválido y Groq responde 400
 // (json_validate_failed): se reintenta una vez.
@@ -169,7 +170,7 @@ async function groqJson(messages: Message[], maxTokens: number, model = MODEL, e
     });
     if (response.ok) {
       const data = (await response.json().catch(() => null)) as { choices?: { message?: { content?: string } }[]; usage?: { total_tokens?: number } } | null;
-      tokens.used += data?.usage?.total_tokens ?? 0;
+      tokens[model] = (tokens[model] ?? 0) + (data?.usage?.total_tokens ?? 0);
       try {
         const parsed: unknown = JSON.parse(data?.choices?.[0]?.message?.content ?? "{}");
         return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};

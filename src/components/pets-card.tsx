@@ -8,6 +8,7 @@ type Friend = { device: string; name: string; affinity: number; talks: number; l
 type Pet = { device: string; skin: PetSkin; name: string; board: string; awake: boolean; lastSeen: number | null; mood: string | null; thoughts: string[]; friends: Friend[] };
 type Talk = { ts: number; topic: string; lines: { device: string; name: string; text: string }[] };
 type Ai = { on: boolean; every: number; configured: boolean; nextAt: number | null };
+type Usage = { used: number; limit: number; perTalk: number; enough: boolean; freeAt: number | null };
 type Live = { running: boolean; topic: string; names: string[]; lines: { device: string; name: string; text: string }[]; error: string | null; stopping: boolean };
 
 const EVERY = [30, 60, 120];
@@ -21,6 +22,7 @@ export function PetsCard() {
   const [talks, setTalks] = useState<Talk[]>([]);
   const [ai, setAi] = useState<Ai | null>(null);
   const [live, setLive] = useState<Live | null>(null);
+  const [quota, setQuota] = useState<Usage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,8 +35,8 @@ export function PetsCard() {
     const load = async () => {
       try {
         const response = await fetch("/api/pets", { cache: "no-store" });
-        const data = (await response.json()) as { pets: Pet[]; talks: Talk[]; ai: Ai; live: Live | null };
-        if (alive) { setPets(data.pets ?? []); setTalks(data.talks ?? []); setAi(data.ai ?? null); setLive(data.live ?? null); }
+        const data = (await response.json()) as { pets: Pet[]; talks: Talk[]; ai: Ai; live: Live | null; usage: Usage };
+        if (alive) { setPets(data.pets ?? []); setTalks(data.talks ?? []); setAi(data.ai ?? null); setLive(data.live ?? null); setQuota(data.usage ?? null); }
       } catch { /* el panel vuelve a probar en un rato */ }
     };
     void load();
@@ -68,7 +70,9 @@ export function PetsCard() {
     ? "Falta GROQ_API_KEY en el Núcleo."
     : running
       ? live?.stopping ? "Cortando la charla…" : "Charlando ahora en las placas."
-      : ai.on
+      : quota && !quota.enough
+        ? `Se está por terminar el cupo diario de Groq${quota.freeAt ? `: vuelven a charlar cerca de las ${clock(quota.freeAt)}` : ""}.`
+        : ai.on
         ? `Charlan solas cada ${ai.every < 60 ? `${ai.every} min` : ai.every === 60 ? "hora" : `${ai.every / 60} horas`}, de 9 a 23${ai.nextAt ? `; la próxima, cerca de las ${clock(ai.nextAt)}` : ""}.`
         : "Apagada: cada una vive sola en su placa, sin IA.";
 
@@ -89,11 +93,12 @@ export function PetsCard() {
               ))}
             </div>
           )}
-          <button type="button" className="ghost" disabled={busy || running || !ai?.configured}
+          <button type="button" className="ghost" disabled={busy || running || !ai?.configured || quota?.enough === false}
             onClick={() => void post({ action: "converse" })}>{running ? "Charlando…" : "Charlar ahora"}</button>
         </div>
       </div>
       <p className={error ? "help error" : "help"} role="status">{error ?? status}</p>
+      {quota && <Quota quota={quota} />}
 
       {shown ? (
         <div className="pets-talk" aria-live="polite">
@@ -129,6 +134,21 @@ export function PetsCard() {
         </div>
       )}
     </section>
+  );
+}
+
+// Cuánto del cupo diario de Groq se gastó en las últimas 24 horas.
+function Quota({ quota }: { quota: Usage }) {
+  const share = Math.min(1, quota.used / quota.limit);
+  const left = Math.max(0, Math.floor((quota.limit - quota.used) / quota.perTalk));
+  const k = (n: number) => `${Math.round(n / 1000)} mil`;
+  return (
+    <div className="pets-quota">
+      <div className="bond-bar" role="meter" aria-valuemin={0} aria-valuemax={quota.limit} aria-valuenow={quota.used} aria-label="Tokens de Groq usados en las últimas 24 horas">
+        <span style={{ left: 0, width: `${share * 100}%` }} data-bad={share > 0.85 || undefined} />
+      </div>
+      <p className="help">Groq, últimas 24 h: <span className="mono">{k(quota.used)}</span> de <span className="mono">{k(quota.limit)}</span> tokens · alcanza para {left === 1 ? "1 charla más" : `${left} charlas más`}</p>
+    </div>
   );
 }
 

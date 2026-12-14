@@ -208,6 +208,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .pets-ai { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pets > .help { margin-top: -8px; }
 .pets-topic { color: var(--text); }
+.pets-quota { display: grid; gap: 2px; max-width: 520px; margin-top: -8px; }
+.pets-quota .bond-bar::after { display: none; }
 .pets-talk li { line-height: 1.5; }
 .pets-typing { display: flex; gap: 4px; padding: 6px 0; }
 .pets-typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); animation: typing 1s ease-in-out infinite; }
